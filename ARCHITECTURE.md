@@ -232,6 +232,25 @@ guarantees):
 Verified by a k6 spike with oversell checked against the database — see
 [loadtest](loadtest/README.md): 2,000 units, ~68k attempts, 0 oversell.
 
+## Observability & AI-ops (P3)
+
+- **Logs:** structured JSON per request (service, operation = matched route,
+  status, duration, request_id, correlation_id). An inbound `X-Correlation-Id`
+  is propagated; otherwise one is minted and echoed back.
+- **Metrics:** Prometheus at `/metrics` — RED (`blinkut_http_requests_total`,
+  `blinkut_http_request_duration_seconds`) plus business metrics (reservations by
+  result, active reservations, expired, payments by result, checkout outcomes,
+  order-confirmation latency). The metrics middleware wraps the router so it can
+  label by matched route, not raw path. Grafana dashboard in `deploy/grafana`.
+- **AI-ops copilot** (`GET /internal/ai/diagnose`, service-token guarded): a
+  deterministic correlation engine, **not** an LLM and **not** on the checkout
+  path. It takes a timestamp + window, compares against the preceding baseline
+  window, and correlates in-memory request-error samples with durable signals
+  (payment failures, dead letters, cancellations). It reports evidence
+  (counts, sample correlation_ids), a likely cause, a suggested next step, and a
+  confidence — or explicitly "insufficient evidence". It never fabricates. The
+  honest framing: it surfaces grounded evidence a human or an LLM can reason over.
+
 ## Scaling limitations & trade-offs
 
 - A single `(store_id, product_id)` row is a serialization point under extreme

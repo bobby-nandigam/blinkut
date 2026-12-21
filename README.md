@@ -5,10 +5,12 @@ A production-minded flash-sale backend built around one hard requirement:
 the single source of truth; correctness is enforced by database constraints and
 atomic conditional writes, not by application-level checks.
 
-> Status: **P0 (correctness), P1 (event-driven reliability) and P2 (spike
-> protection + load test) complete and verified.** P3 (metrics dashboard, AI-ops
-> copilot, public deployment) is in progress. This README describes only what
-> actually exists and has been tested — see [Implemented vs pending](#implemented-vs-pending).
+> Status: **P0 (correctness), P1 (event reliability), P2 (spike protection +
+> load test), and P3 observability + AI-ops complete and verified.** The only
+> remaining item is applying the public **Render deployment**, which needs the
+> repo owner's account — the blueprint is ready (see [DEPLOY.md](DEPLOY.md)). This
+> README describes only what actually exists and has been tested — see
+> [Implemented vs pending](#implemented-vs-pending).
 
 ## Architecture summary
 
@@ -161,7 +163,14 @@ confirmed, 2,000/2,000 idempotent replays returned the original order, 66,288
 shed as 409**. **Oversell from DB state = 0** (`available=0 reserved=0
 confirmed=2000`). Live per-user rate limiting also verified (90 rapid reserves →
 55 OK, 35× `429` with `Retry-After`). This is a local benchmark; a deployed one
-is added in P3.
+is added once the Render deployment is applied.
+
+**Observability + AI-ops (P3, live-verified):** `/metrics` scraped by a real
+Prometheus (target healthy, `blinkut_payments_total{result="failed"}` queryable);
+Grafana dashboard provisioned. The AI copilot, asked after an induced
+payment-failure spike, correctly reported `payment_failures=8` (baseline 0) with
+a suggested fix and a `medium` confidence, returned "insufficient evidence" for a
+quiet window, and 401s without the service token.
 
 ## Implemented vs pending
 
@@ -187,9 +196,17 @@ is added in P3.
 - **Backpressure**: bounded in-flight requests shed with 429 + Retry-After.
 - **Catalog caching** in Redis with TTL + event-driven invalidation.
 - **k6 load test** with oversell verified from DB state (see `loadtest`).
+- **Structured JSON logs** (service, operation, status, duration, correlation_id).
+- **Prometheus RED + business metrics** at `/metrics`; **Grafana dashboard**
+  (`docker compose --profile observability up`).
+- **AI-ops copilot** (`GET /internal/ai/diagnose`): evidence-based, correlates
+  request errors with payment/DLQ/cancellation signals; says "insufficient
+  evidence" when nothing stands out; never fabricates. Off the transaction path.
+- **OpenAPI** contract (`openapi.yaml`) and **Render blueprint** (`render.yaml` + `DEPLOY.md`).
 
 **Pending:**
-- P3: Prometheus/Grafana dashboard, AI-ops copilot, public Render deployment.
+- Apply the Render deployment (needs the owner's account) and record the live
+  URL + a deployed load-test benchmark. Everything is deploy-ready.
 
 ## AI tool usage disclosure
 

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/bobby-nandigam/blinkut/internal/admin"
+	"github.com/bobby-nandigam/blinkut/internal/aiops"
 	"github.com/bobby-nandigam/blinkut/internal/auth"
 	"github.com/bobby-nandigam/blinkut/internal/broker"
 	"github.com/bobby-nandigam/blinkut/internal/catalog"
@@ -29,6 +30,7 @@ import (
 	"github.com/bobby-nandigam/blinkut/internal/platform/config"
 	"github.com/bobby-nandigam/blinkut/internal/platform/db"
 	"github.com/bobby-nandigam/blinkut/internal/platform/httpx"
+	"github.com/bobby-nandigam/blinkut/internal/platform/metrics"
 	"github.com/bobby-nandigam/blinkut/internal/platform/redisx"
 	"github.com/bobby-nandigam/blinkut/internal/ratelimit"
 	"github.com/bobby-nandigam/blinkut/internal/waitingroom"
@@ -109,19 +111,30 @@ func main() {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", health)
 	mux.HandleFunc("GET /readyz", readiness(pool))
+	mux.Handle("GET /metrics", metrics.Handler())
 
 	catSvc.Register(mux)
 	inventory.NewHandler(invSvc, authn, room, reserveMW).Register(mux)
 	checkout.NewHandler(coSvc, authn, checkoutMW).Register(mux)
 	admin.NewHandler(pool, publisher, authn).Register(mux)
+
+	// AI-ops copilot: off the transaction path, reads telemetry only.
+	errRecorder := aiops.NewRecorder(8192)
+	aiops.NewHandler(aiops.NewDiagnoser(pool, errRecorder), authn).Register(mux)
+
 	if cfg.EvalEnabled {
 		eval.NewService(pool, invSvc, catSvc, authn, cfg.UnitPriceCents).Register(mux)
 		log.Warn("eval endpoints ENABLED (POST /api/eval/setup)")
 	}
 
-	// Backpressure (outermost): bound in-flight requests so excess load is shed
-	// with 429 immediately instead of queueing and exhausting the DB pool.
-	handler := httpx.Concurrency(cfg.MaxInflight, httpx.Middleware(cfg.MaxBodyBytes, mux))
+	// Middleware chain, inner -> outer. metrics.Middleware wraps the mux directly
+	// so it can read the matched route (Request.Pattern) that routing sets.
+	var handler http.Handler = mux
+	handler = metrics.Middleware(handler)
+	handler = aiops.AccessLog(errRecorder, log, handler)
+	handler = httpx.Middleware(cfg.MaxBodyBytes, handler)
+	// Backpressure (outermost): shed excess load with 429 before it queues.
+	handler = httpx.Concurrency(cfg.MaxInflight, handler)
 	srv := &http.Server{
 		Addr:              ":" + cfg.Port,
 		Handler:           handler,
@@ -135,6 +148,7 @@ func main() {
 		go inventory.RunExpiryWorker(rootCtx, invSvc, cfg.ExpiryInterval, cfg.ExpiryBatch, log)
 		log.Info("in-process expiry worker started", "interval", cfg.ExpiryInterval.String())
 	}
+	go sampleActiveReservations(rootCtx, pool)
 
 	if cfg.RunRelay && publisher != nil {
 		go outbox.NewRelay(pool, publisher, cfg.RelayBatch, log).Run(rootCtx, cfg.RelayInterval)
@@ -169,6 +183,25 @@ func startConsumers(ctx context.Context, cfg config.Config, pool *pgxpool.Pool, 
 
 	catReader := broker.NewReader(cfg.KafkaBrokers, cfg.KafkaTopic, catalog.ConsumerName)
 	go consumer.NewRunner(catalog.ConsumerName, catReader, pool, cat.Project, log).Run(ctx)
+}
+
+// sampleActiveReservations keeps the active-reservations gauge current without
+// adding write-path overhead: it polls a cheap COUNT on a short interval.
+func sampleActiveReservations(ctx context.Context, pool *pgxpool.Pool) {
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			var n int
+			if err := pool.QueryRow(ctx,
+				`SELECT count(*) FROM reservations WHERE status='ACTIVE'`).Scan(&n); err == nil {
+				metrics.ReservationsActive.Set(float64(n))
+			}
+		}
+	}
 }
 
 func health(w http.ResponseWriter, _ *http.Request) {

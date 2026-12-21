@@ -7,6 +7,7 @@ import (
 
 	"github.com/bobby-nandigam/blinkut/internal/auth"
 	"github.com/bobby-nandigam/blinkut/internal/platform/httpx"
+	"github.com/bobby-nandigam/blinkut/internal/platform/metrics"
 )
 
 // Middleware wraps a handler (e.g. rate limiting). nil means identity.
@@ -51,9 +52,11 @@ func (h *Handler) checkout(w http.ResponseWriter, r *http.Request) {
 	userID := auth.UserID(r.Context())
 	order, status, err := h.svc.Checkout(r.Context(), req.ReservationID, idemKey, userID)
 	if err != nil {
+		metrics.Checkouts.WithLabelValues("error").Inc()
 		writeCheckoutError(w, err)
 		return
 	}
+	metrics.Checkouts.WithLabelValues("ok").Inc()
 	httpx.JSON(w, status, order)
 }
 

@@ -1,0 +1,67 @@
+# Render blueprint for Blinkut. Provisions managed Postgres + Key Value (Redis),
+# a private Redpanda broker, and the API web service. See DEPLOY.md.
+#
+# NOTE: this blueprint is provided ready-to-launch but has not itself been
+# applied from this environment (deployment requires the owner's Render account).
+# DEPLOY.md gives the exact steps and a managed-service alternative for the broker.
+
+databases:
+  - name: blinkut-db
+    databaseName: blinkut
+    plan: free
+
+services:
+  - type: keyvalue
+    name: blinkut-redis
+    plan: free
+    ipAllowList: []
+
+  - type: pserv
+    name: blinkut-redpanda
+    runtime: image
+    plan: starter
+    image:
+      url: docker.io/redpandadata/redpanda:latest
+    dockerCommand: >
+      redpanda start --mode dev-container --smp 1 --overprovisioned
+      --kafka-addr PLAINTEXT://0.0.0.0:9092
+      --advertise-kafka-addr PLAINTEXT://blinkut-redpanda:9092
+    disk:
+      name: redpanda-data
+      mountPath: /var/lib/redpanda/data
+      sizeGB: 1
+
+  - type: web
+    name: blinkut-api
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: starter
+    healthCheckPath: /healthz
+    autoDeploy: true
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: blinkut-db
+          property: connectionString
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: blinkut-redis
+          property: connectionString
+      - key: KAFKA_BROKERS
+        value: blinkut-redpanda:9092
+      - key: KAFKA_TOPIC
+        value: blinkut.events
+      - key: JWT_SECRET
+        generateValue: true
+      - key: SERVICE_TOKEN
+        generateValue: true
+      # Set in the Render dashboard to the deployment secret (not committed):
+      - key: WEBHOOK_SECRET
+        sync: false
+      - key: EVAL_ENABLED
+        value: "true"
+      - key: ENV
+        value: production
+      - key: RESERVATION_TTL
+        value: 2m

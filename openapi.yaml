@@ -1,0 +1,238 @@
+openapi: 3.0.3
+info:
+  title: Blinkut Flash-Sale API
+  version: "1.0"
+  description: >
+    Flash-sale backend. Customer endpoints need a Bearer JWT; the payment webhook
+    authenticates with an HMAC signature; internal endpoints need the service token.
+
+servers:
+  - url: http://localhost:8080
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+    serviceToken:
+      type: apiKey
+      in: header
+      name: X-Service-Token
+  schemas:
+    Error:
+      type: object
+      properties:
+        code: { type: string }
+        message: { type: string }
+    Order:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        reservation_id: { type: string, format: uuid }
+        store_id: { type: string }
+        product_id: { type: string }
+        qty: { type: integer }
+        status:
+          type: string
+          enum: [CREATED, PAYMENT_PENDING, CONFIRMED, PAYMENT_FAILED, CANCELLED]
+        amount_cents: { type: integer, format: int64 }
+
+paths:
+  /healthz:
+    get:
+      summary: Liveness
+      responses: { "200": { description: ok } }
+  /readyz:
+    get:
+      summary: Readiness (checks database)
+      responses:
+        "200": { description: ready }
+        "503": { description: not ready }
+  /metrics:
+    get:
+      summary: Prometheus metrics
+      responses: { "200": { description: metrics exposition } }
+
+  /api/stores/{storeId}/products:
+    get:
+      summary: List products for a store (catalog read model)
+      parameters:
+        - { name: storeId, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: product listing (available_cached is advisory, not authoritative)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  store_id: { type: string }
+                  products:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        store_id: { type: string }
+                        product_id: { type: string }
+                        name: { type: string }
+                        price_cents: { type: integer, format: int64 }
+                        available_cached: { type: integer }
+
+  /api/cart/reserve:
+    post:
+      summary: Atomically reserve stock
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [store_id, product_id, qty]
+              properties:
+                store_id: { type: string }
+                product_id: { type: string }
+                qty: { type: integer, minimum: 1, maximum: 10 }
+      responses:
+        "200":
+          description: reserved
+          content:
+            application/json:
+              schema:
+                type: object
+                properties: { reservation_id: { type: string, format: uuid } }
+        "400": { description: invalid request, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "401": { description: unauthorized }
+        "409": { description: insufficient stock }
+        "429":
+          description: rate limited or waiting room full
+          headers: { Retry-After: { schema: { type: integer } } }
+
+  /api/checkout:
+    post:
+      summary: Create an order and initiate payment (idempotent)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reservation_id]
+              properties: { reservation_id: { type: string, format: uuid } }
+      responses:
+        "201": { description: order created, content: { application/json: { schema: { $ref: "#/components/schemas/Order" } } } }
+        "200": { description: idempotent replay of the original result, content: { application/json: { schema: { $ref: "#/components/schemas/Order" } } } }
+        "400": { description: missing Idempotency-Key or reservation_id }
+        "401": { description: unauthorized }
+        "403": { description: reservation belongs to another user }
+        "409": { description: reservation not active, or key reused with a different payload }
+        "429": { description: rate limited }
+        "502": { description: payment provider unavailable }
+
+  /api/orders/{id}:
+    get:
+      summary: Order status
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: order, content: { application/json: { schema: { $ref: "#/components/schemas/Order" } } } }
+        "401": { description: unauthorized }
+        "403": { description: not your order }
+        "404": { description: not found }
+
+  /api/payments/webhook:
+    post:
+      summary: Payment provider webhook (HMAC-signed)
+      description: >
+        Authenticated by the X-Signature header (t=<unix>,v1=<hex HMAC-SHA256> over
+        "<t>.<raw body>"). The raw body is verified before JSON decoding.
+      parameters:
+        - { name: X-Signature, in: header, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                event_id: { type: string }
+                provider_ref: { type: string }
+                order_id: { type: string }
+                status: { type: string, enum: [SUCCEEDED, FAILED] }
+                amount_cents: { type: integer, format: int64 }
+      responses:
+        "200": { description: accepted (also returned for duplicate deliveries) }
+        "400": { description: invalid signature or payload }
+
+  /api/eval/setup:
+    post:
+      summary: Seed stock + users and return tokens (only when EVAL_ENABLED=true)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [store_id, product_id, stock, users]
+              properties:
+                store_id: { type: string }
+                product_id: { type: string }
+                stock: { type: integer, minimum: 0 }
+                users: { type: integer, minimum: 1 }
+      responses:
+        "200":
+          description: created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  users:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: string, format: uuid }
+                        token: { type: string }
+        "404": { description: not found (eval disabled) }
+
+  /internal/replay:
+    post:
+      summary: Re-publish persisted outbox events (event replay)
+      security: [{ serviceToken: [] }]
+      parameters:
+        - { name: from, in: query, schema: { type: integer } }
+        - { name: limit, in: query, schema: { type: integer } }
+      responses: { "200": { description: replayed }, "401": { description: unauthorized } }
+
+  /internal/dlq:
+    get:
+      summary: List dead-letter events
+      security: [{ serviceToken: [] }]
+      responses: { "200": { description: dead letters }, "401": { description: unauthorized } }
+
+  /internal/dlq/replay:
+    post:
+      summary: Re-drive dead-letter events for a consumer
+      security: [{ serviceToken: [] }]
+      parameters:
+        - { name: consumer, in: query, required: true, schema: { type: string } }
+      responses: { "200": { description: replayed }, "401": { description: unauthorized } }
+
+  /internal/ai/diagnose:
+    get:
+      summary: AI-ops copilot — evidence-based diagnosis for a time window
+      security: [{ serviceToken: [] }]
+      parameters:
+        - { name: at, in: query, schema: { type: string, format: date-time } }
+        - { name: window, in: query, schema: { type: string, example: "10m" } }
+        - { name: q, in: query, schema: { type: string } }
+      responses: { "200": { description: diagnosis }, "401": { description: unauthorized } }

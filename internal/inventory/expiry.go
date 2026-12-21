@@ -4,6 +4,8 @@ import (
 	"context"
 	"log/slog"
 	"time"
+
+	"github.com/bobby-nandigam/blinkut/internal/platform/metrics"
 )
 
 // RunExpiryWorker periodically expires reservations past their TTL and restores
@@ -27,6 +29,7 @@ func RunExpiryWorker(ctx context.Context, svc *Service, interval time.Duration, 
 					break
 				}
 				if n > 0 {
+					metrics.ReservationsExpired.Add(float64(n))
 					log.Info("expired reservations", "count", n)
 				}
 				if n < batch {

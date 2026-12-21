@@ -12,6 +12,7 @@ import (
 	"github.com/bobby-nandigam/blinkut/internal/events"
 	"github.com/bobby-nandigam/blinkut/internal/inventory"
 	"github.com/bobby-nandigam/blinkut/internal/payment"
+	"github.com/bobby-nandigam/blinkut/internal/platform/metrics"
 )
 
 type Service struct {
@@ -189,6 +190,7 @@ func (s *Service) applyWebhook(ctx context.Context, evt payment.WebhookPayload) 
 
 	switch evt.Status {
 	case payment.StatusSucceeded:
+		metrics.Payments.WithLabelValues("succeeded").Inc()
 		_, cerr := s.inv.Confirm(ctx, order.ReservationID)
 		if errors.Is(cerr, inventory.ErrNotReservable) {
 			// Payment captured but the reservation lapsed (TTL) before the
@@ -203,11 +205,15 @@ func (s *Service) applyWebhook(ctx context.Context, evt payment.WebhookPayload) 
 		if cerr != nil {
 			return cerr
 		}
-		_, err = s.repo.TransitionOrder(ctx, order.ID, StatusConfirmed, events.OrderConfirmed,
+		transitioned, err := s.repo.TransitionOrder(ctx, order.ID, StatusConfirmed, events.OrderConfirmed,
 			StatusPaymentPending, StatusCreated)
+		if transitioned {
+			metrics.OrderConfirmSeconds.Observe(time.Since(order.CreatedAt).Seconds())
+		}
 		return err
 
 	case payment.StatusFailed:
+		metrics.Payments.WithLabelValues("failed").Inc()
 		if _, rerr := s.inv.Release(ctx, order.ReservationID); rerr != nil &&
 			!errors.Is(rerr, inventory.ErrNotReservable) {
 			return rerr

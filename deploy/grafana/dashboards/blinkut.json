@@ -1,0 +1,70 @@
+{
+  "uid": "blinkut-flashsale",
+  "title": "Blinkut Flash Sale",
+  "tags": ["blinkut"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "5s",
+  "time": { "from": "now-15m", "to": "now" },
+  "panels": [
+    {
+      "id": 1, "title": "HTTP request rate by route (RED: rate)", "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
+      "fieldConfig": { "defaults": { "unit": "reqps" }, "overrides": [] },
+      "targets": [
+        { "expr": "sum by (route) (rate(blinkut_http_requests_total[1m]))", "legendFormat": "{{route}}" }
+      ]
+    },
+    {
+      "id": 2, "title": "HTTP error ratio (RED: errors)", "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
+      "fieldConfig": { "defaults": { "unit": "percentunit", "max": 1 }, "overrides": [] },
+      "targets": [
+        { "expr": "sum(rate(blinkut_http_requests_total{status=~\"5..\"}[1m])) / clamp_min(sum(rate(blinkut_http_requests_total[1m])), 1)", "legendFormat": "5xx ratio" },
+        { "expr": "sum(rate(blinkut_http_requests_total{status=~\"4..\"}[1m])) / clamp_min(sum(rate(blinkut_http_requests_total[1m])), 1)", "legendFormat": "4xx ratio (incl. shed)" }
+      ]
+    },
+    {
+      "id": 3, "title": "HTTP latency p95 / p99 (RED: duration)", "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 },
+      "fieldConfig": { "defaults": { "unit": "s" }, "overrides": [] },
+      "targets": [
+        { "expr": "histogram_quantile(0.95, sum by (le,route) (rate(blinkut_http_request_duration_seconds_bucket[5m])))", "legendFormat": "p95 {{route}}" },
+        { "expr": "histogram_quantile(0.99, sum by (le) (rate(blinkut_http_request_duration_seconds_bucket[5m])))", "legendFormat": "p99 (all)" }
+      ]
+    },
+    {
+      "id": 4, "title": "Reservations by result", "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 8 },
+      "fieldConfig": { "defaults": { "unit": "ops" }, "overrides": [] },
+      "targets": [
+        { "expr": "sum by (result) (rate(blinkut_reservations_total[1m]))", "legendFormat": "{{result}}" }
+      ]
+    },
+    {
+      "id": 5, "title": "Active reservations", "type": "timeseries",
+      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 16 },
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "targets": [ { "expr": "blinkut_reservations_active", "legendFormat": "active" } ]
+    },
+    {
+      "id": 6, "title": "Payments & checkout outcomes", "type": "timeseries",
+      "gridPos": { "h": 8, "w": 8, "x": 8, "y": 16 },
+      "fieldConfig": { "defaults": { "unit": "ops" }, "overrides": [] },
+      "targets": [
+        { "expr": "sum by (result) (rate(blinkut_payments_total[1m]))", "legendFormat": "payment {{result}}" },
+        { "expr": "sum by (result) (rate(blinkut_checkout_total[1m]))", "legendFormat": "checkout {{result}}" }
+      ]
+    },
+    {
+      "id": 7, "title": "Order confirmation latency p95 / expired", "type": "timeseries",
+      "gridPos": { "h": 8, "w": 8, "x": 16, "y": 16 },
+      "fieldConfig": { "defaults": { "unit": "s" }, "overrides": [] },
+      "targets": [
+        { "expr": "histogram_quantile(0.95, sum by (le) (rate(blinkut_order_confirmation_seconds_bucket[5m])))", "legendFormat": "confirm p95" },
+        { "expr": "rate(blinkut_reservations_expired_total[1m])", "legendFormat": "expired/s" }
+      ]
+    }
+  ]
+}

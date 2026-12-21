@@ -48,15 +48,17 @@ type Config struct {
 
 func Load() (Config, error) {
 	c := Config{
-		Port:            getenv("PORT", "8080"),
-		DatabaseURL:     os.Getenv("DATABASE_URL"),
-		RedisURL:        os.Getenv("REDIS_URL"),
-		JWTSecret:       os.Getenv("JWT_SECRET"),
-		WebhookSecret:   os.Getenv("WEBHOOK_SECRET"),
-		ServiceToken:    os.Getenv("SERVICE_TOKEN"),
-		EvalEnabled:     getbool("EVAL_ENABLED", false),
-		ReservationTTL:  getdur("RESERVATION_TTL", 2*time.Minute),
-		PaymentBaseURL:  getenv("PAYMENT_BASE_URL", "http://localhost:8080"),
+		Port:           getenv("PORT", "8080"),
+		DatabaseURL:    os.Getenv("DATABASE_URL"),
+		RedisURL:       os.Getenv("REDIS_URL"),
+		JWTSecret:      os.Getenv("JWT_SECRET"),
+		WebhookSecret:  os.Getenv("WEBHOOK_SECRET"),
+		ServiceToken:   os.Getenv("SERVICE_TOKEN"),
+		EvalEnabled:    getbool("EVAL_ENABLED", false),
+		ReservationTTL: getdur("RESERVATION_TTL", 2*time.Minute),
+		// On Render, RENDER_EXTERNAL_URL is the service's public https URL; the
+		// mock provider uses it to call our own webhook back.
+		PaymentBaseURL:  getenv("PAYMENT_BASE_URL", getenv("RENDER_EXTERNAL_URL", "http://localhost:8080")),
 		MaxBodyBytes:    int64(getint("MAX_BODY_BYTES", 1<<20)),
 		RequestTimeout:  getdur("REQUEST_TIMEOUT", 10*time.Second),
 		Env:             getenv("ENV", "development"),

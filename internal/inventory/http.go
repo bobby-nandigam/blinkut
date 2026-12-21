@@ -7,6 +7,7 @@ import (
 
 	"github.com/bobby-nandigam/blinkut/internal/auth"
 	"github.com/bobby-nandigam/blinkut/internal/platform/httpx"
+	"github.com/bobby-nandigam/blinkut/internal/platform/metrics"
 )
 
 // maxReserveQty bounds a single reservation so one request cannot sweep a flash
@@ -69,6 +70,7 @@ func (h *Handler) reserve(w http.ResponseWriter, r *http.Request) {
 	if h.gate != nil {
 		token, ok, err := h.gate.Enter(r.Context(), product)
 		if err == nil && !ok {
+			metrics.Reservations.WithLabelValues("shed").Inc()
 			httpx.RetryAfter(w, 1, "waiting room full for this product; retry shortly")
 			return
 		}
@@ -79,14 +81,18 @@ func (h *Handler) reserve(w http.ResponseWriter, r *http.Request) {
 	res, err := h.svc.Reserve(r.Context(), req.StoreID, req.ProductID, userID, req.Qty)
 	switch {
 	case errors.Is(err, ErrInsufficientStock):
+		metrics.Reservations.WithLabelValues("insufficient").Inc()
 		httpx.Fail(w, http.StatusConflict, "insufficient_stock", "not enough stock available")
 		return
 	case errors.Is(err, ErrNotFound):
+		metrics.Reservations.WithLabelValues("not_found").Inc()
 		httpx.Fail(w, http.StatusNotFound, "not_found", "product not found")
 		return
 	case err != nil:
+		metrics.Reservations.WithLabelValues("error").Inc()
 		httpx.Fail(w, http.StatusInternalServerError, "internal", "could not reserve")
 		return
 	}
+	metrics.Reservations.WithLabelValues("success").Inc()
 	httpx.JSON(w, http.StatusOK, map[string]string{"reservation_id": res.ID})
 }

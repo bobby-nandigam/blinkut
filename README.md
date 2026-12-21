@@ -41,8 +41,10 @@ throughout. Raw output: [loadtest/results/deployed-2026-12-21.txt](loadtest/resu
 - The mock provider calls the service's own public URL for webhooks, so under
   load its self-calls compete with inbound traffic (a real external PSP would
   not); unprocessed ones resolve via reservation TTL expiry.
-- Render's **free Postgres expires ~2027-01-20**; to keep the deployment usable
-  through January, upgrade the database plan before then.
+- **Persistence (free, no card):** Render's free *Postgres* expires after 30
+  days, so the blueprint uses a free non-expiring external Postgres (**Neon**)
+  via `DATABASE_URL` instead. Render's free web service and Key Value do not
+  expire. See [DEPLOY.md](DEPLOY.md) — nothing expires and nothing costs money.
 
 ## Architecture summary
 
@@ -240,8 +242,8 @@ quiet window, and 401s without the service token.
   against the managed database — see [Deployment](#deployment).
 
 **Pending / caveats:**
-- Live **eventing** needs a paid broker (free deploy runs it dormant).
-- Free Postgres expires ~2027-01-20 — upgrade the DB plan to keep it live through January.
+- Live **eventing** needs a Kafka broker (free deploy runs it dormant; no free
+  broker exists). Everything else runs free and persistent.
 
 ## AI tool usage disclosure
 

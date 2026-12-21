@@ -1,21 +1,19 @@
-# Render blueprint for Blinkut — FREE tier ($0, no payment info required).
-# Provisions managed Postgres + Key Value (Redis) + the API web service. The API
-# applies its migrations on boot and runs the expiry worker in-process.
+# Render blueprint for Blinkut — FREE and persistent ($0, no payment info).
+#
+# Postgres is NOT a Render managed database here: Render's free Postgres expires
+# after 30 days. Instead DATABASE_URL points at a free, non-expiring external
+# Postgres (e.g. Neon — neon.tech, free, no card). Set it in the Render dashboard
+# (sync: false). Render's free Key Value (Redis) and free web service do not
+# expire, so they stay managed here.
 #
 # Eventing (outbox relay, catalog projection, notification worker) needs a Kafka
 # broker. Render private services have no free tier, so no broker is provisioned
-# here and KAFKA_BROKERS is left unset — the system degrades to the core
-# transactional path by design (events still persist to the outbox table; they
-# simply are not published until a broker is configured). To enable full eventing
-# see the "Full stack" section in DEPLOY.md.
+# and KAFKA_BROKERS is left unset — the system degrades to the core transactional
+# path by design (events still persist to the outbox table; they are just not
+# published until a broker is configured). See DEPLOY.md.
 #
-# NOTE: validated with `render blueprints validate` (valid: true). Applying a
-# blueprint is done from the Render dashboard against the connected GitHub repo.
-
-databases:
-  - name: blinkut-db
-    databaseName: blinkut
-    plan: free
+# NOTE: validated with `render blueprints validate`. Applied from the Render
+# dashboard against the connected GitHub repo.
 
 services:
   - type: keyvalue
@@ -31,10 +29,11 @@ services:
     healthCheckPath: /healthz
     autoDeploy: true
     envVars:
+      # Free, non-expiring external Postgres. Use the DIRECT connection string
+      # (not the pooled "-pooler" host) so pgx prepared statements work, and keep
+      # sslmode=require. Set in the dashboard:
       - key: DATABASE_URL
-        fromDatabase:
-          name: blinkut-db
-          property: connectionString
+        sync: false
       - key: REDIS_URL
         fromService:
           type: keyvalue

@@ -1,9 +1,16 @@
-# Render blueprint for Blinkut. Provisions managed Postgres + Key Value (Redis),
-# a private Redpanda broker, and the API web service. See DEPLOY.md.
+# Render blueprint for Blinkut — FREE tier ($0, no payment info required).
+# Provisions managed Postgres + Key Value (Redis) + the API web service. The API
+# applies its migrations on boot and runs the expiry worker in-process.
 #
-# NOTE: this blueprint is provided ready-to-launch but has not itself been
-# applied from this environment (deployment requires the owner's Render account).
-# DEPLOY.md gives the exact steps and a managed-service alternative for the broker.
+# Eventing (outbox relay, catalog projection, notification worker) needs a Kafka
+# broker. Render private services have no free tier, so no broker is provisioned
+# here and KAFKA_BROKERS is left unset — the system degrades to the core
+# transactional path by design (events still persist to the outbox table; they
+# simply are not published until a broker is configured). To enable full eventing
+# see the "Full stack" section in DEPLOY.md.
+#
+# NOTE: validated with `render blueprints validate` (valid: true). Applying a
+# blueprint is done from the Render dashboard against the connected GitHub repo.
 
 databases:
   - name: blinkut-db
@@ -16,26 +23,11 @@ services:
     plan: free
     ipAllowList: []
 
-  - type: pserv
-    name: blinkut-redpanda
-    runtime: image
-    plan: starter
-    image:
-      url: docker.io/redpandadata/redpanda:latest
-    dockerCommand: >
-      redpanda start --mode dev-container --smp 1 --overprovisioned
-      --kafka-addr PLAINTEXT://0.0.0.0:9092
-      --advertise-kafka-addr PLAINTEXT://blinkut-redpanda:9092
-    disk:
-      name: redpanda-data
-      mountPath: /var/lib/redpanda/data
-      sizeGB: 1
-
   - type: web
     name: blinkut-api
     runtime: docker
     dockerfilePath: ./Dockerfile
-    plan: starter
+    plan: free
     healthCheckPath: /healthz
     autoDeploy: true
     envVars:
@@ -48,10 +40,6 @@ services:
           type: keyvalue
           name: blinkut-redis
           property: connectionString
-      - key: KAFKA_BROKERS
-        value: blinkut-redpanda:9092
-      - key: KAFKA_TOPIC
-        value: blinkut.events
       - key: JWT_SECRET
         generateValue: true
       - key: SERVICE_TOKEN

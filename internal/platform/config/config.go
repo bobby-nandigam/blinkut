@@ -1,0 +1,103 @@
+// Package config loads runtime configuration from the environment. Secrets are
+// never defaulted to real values; callers decide whether a missing secret is fatal.
+package config
+
+import (
+	"fmt"
+	"os"
+	"strconv"
+	"time"
+)
+
+type Config struct {
+	Port             string
+	DatabaseURL      string
+	RedisURL         string
+	JWTSecret        string
+	WebhookSecret    string
+	ServiceToken     string // shared secret for internal/service-to-service calls
+	EvalEnabled      bool
+	ReservationTTL   time.Duration
+	PaymentBaseURL   string // where the mock provider calls our webhook
+	MaxBodyBytes     int64
+	RequestTimeout   time.Duration
+	Env              string
+	UnitPriceCents   int64
+	RunExpiryWorker  bool
+	ExpiryInterval   time.Duration
+	ExpiryBatch      int
+}
+
+func Load() (Config, error) {
+	c := Config{
+		Port:           getenv("PORT", "8080"),
+		DatabaseURL:    os.Getenv("DATABASE_URL"),
+		RedisURL:       os.Getenv("REDIS_URL"),
+		JWTSecret:      os.Getenv("JWT_SECRET"),
+		WebhookSecret:  os.Getenv("WEBHOOK_SECRET"),
+		ServiceToken:   os.Getenv("SERVICE_TOKEN"),
+		EvalEnabled:    getbool("EVAL_ENABLED", false),
+		ReservationTTL: getdur("RESERVATION_TTL", 2*time.Minute),
+		PaymentBaseURL: getenv("PAYMENT_BASE_URL", "http://localhost:8080"),
+		MaxBodyBytes:   int64(getint("MAX_BODY_BYTES", 1<<20)),
+		RequestTimeout:  getdur("REQUEST_TIMEOUT", 10*time.Second),
+		Env:             getenv("ENV", "development"),
+		UnitPriceCents:  int64(getint("UNIT_PRICE_CENTS", 999)),
+		RunExpiryWorker: getbool("RUN_EXPIRY_WORKER", true),
+		ExpiryInterval:  getdur("EXPIRY_INTERVAL", 5*time.Second),
+		ExpiryBatch:     getint("EXPIRY_BATCH", 500),
+	}
+	if c.DatabaseURL == "" {
+		return c, fmt.Errorf("DATABASE_URL is required")
+	}
+	if c.JWTSecret == "" {
+		return c, fmt.Errorf("JWT_SECRET is required")
+	}
+	if c.WebhookSecret == "" {
+		return c, fmt.Errorf("WEBHOOK_SECRET is required")
+	}
+	return c, nil
+}
+
+func getenv(k, def string) string {
+	if v := os.Getenv(k); v != "" {
+		return v
+	}
+	return def
+}
+
+func getbool(k string, def bool) bool {
+	v := os.Getenv(k)
+	if v == "" {
+		return def
+	}
+	b, err := strconv.ParseBool(v)
+	if err != nil {
+		return def
+	}
+	return b
+}
+
+func getint(k string, def int) int {
+	v := os.Getenv(k)
+	if v == "" {
+		return def
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil {
+		return def
+	}
+	return n
+}
+
+func getdur(k string, def time.Duration) time.Duration {
+	v := os.Getenv(k)
+	if v == "" {
+		return def
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil {
+		return def
+	}
+	return d
+}

@@ -1,0 +1,144 @@
+// Command api is the Blinkut HTTP entry point. It runs every bounded context in
+// one process (a modular monolith): each context keeps its own tables and talks
+// to others only through interfaces, so the seams are real and the deployment is
+// simple. The reservation expiry worker runs in-process by default and can also
+// be run as a separate binary (cmd/expiry-worker) for horizontal scaling.
+package main
+
+import (
+	"context"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/bobby-nandigam/blinkut/internal/auth"
+	"github.com/bobby-nandigam/blinkut/internal/catalog"
+	"github.com/bobby-nandigam/blinkut/internal/checkout"
+	"github.com/bobby-nandigam/blinkut/internal/eval"
+	"github.com/bobby-nandigam/blinkut/internal/inventory"
+	"github.com/bobby-nandigam/blinkut/internal/payment"
+	"github.com/bobby-nandigam/blinkut/internal/platform/config"
+	"github.com/bobby-nandigam/blinkut/internal/platform/db"
+	"github.com/bobby-nandigam/blinkut/internal/platform/httpx"
+)
+
+func main() {
+	log := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	slog.SetDefault(log)
+
+	cfg, err := config.Load()
+	if err != nil {
+		log.Error("config", "error", err)
+		os.Exit(1)
+	}
+
+	rootCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	pool, err := db.Connect(rootCtx, cfg.DatabaseURL)
+	if err != nil {
+		log.Error("database connect", "error", err)
+		os.Exit(1)
+	}
+	defer pool.Close()
+
+	if err := db.Migrate(rootCtx, pool); err != nil {
+		log.Error("migrate", "error", err)
+		os.Exit(1)
+	}
+	log.Info("migrations applied")
+
+	// --- wire bounded contexts ---
+	authn := auth.New([]byte(cfg.JWTSecret), cfg.ServiceToken)
+
+	invRepo := inventory.NewPostgresRepo(pool)
+	invSvc := inventory.NewService(invRepo, int(cfg.ReservationTTL.Seconds()))
+
+	payRepo := payment.NewPostgresRepo(pool)
+	provider := payment.NewProvider(cfg.PaymentBaseURL+"/api/payments/webhook", []byte(cfg.WebhookSecret), log)
+	paySvc := payment.NewService(payRepo, provider, defaultOutcome())
+
+	coRepo := checkout.NewPostgresRepo(pool)
+	coSvc := checkout.NewService(coRepo, invSvc, paySvc, []byte(cfg.WebhookSecret), cfg.UnitPriceCents, log)
+
+	catSvc := catalog.NewService(pool)
+
+	// --- routing ---
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", health)
+	mux.HandleFunc("GET /readyz", readiness(pool))
+
+	catSvc.Register(mux)
+	inventory.NewHandler(invSvc, authn).Register(mux)
+	checkout.NewHandler(coSvc, authn).Register(mux)
+	if cfg.EvalEnabled {
+		eval.NewService(pool, invSvc, catSvc, authn, cfg.UnitPriceCents).Register(mux)
+		log.Warn("eval endpoints ENABLED (POST /api/eval/setup)")
+	}
+
+	handler := httpx.Middleware(cfg.MaxBodyBytes, mux)
+	srv := &http.Server{
+		Addr:              ":" + cfg.Port,
+		Handler:           handler,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       cfg.RequestTimeout,
+		WriteTimeout:      cfg.RequestTimeout + 5*time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
+
+	if cfg.RunExpiryWorker {
+		go inventory.RunExpiryWorker(rootCtx, invSvc, cfg.ExpiryInterval, cfg.ExpiryBatch, log)
+		log.Info("in-process expiry worker started", "interval", cfg.ExpiryInterval.String())
+	}
+
+	go func() {
+		log.Info("listening", "port", cfg.Port, "env", cfg.Env)
+		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			log.Error("server", "error", err)
+			stop()
+		}
+	}()
+
+	<-rootCtx.Done()
+	log.Info("shutting down")
+	shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_ = srv.Shutdown(shutCtx)
+}
+
+func health(w http.ResponseWriter, _ *http.Request) {
+	httpx.JSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+func readiness(pool interface {
+	Ping(context.Context) error
+}) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		defer cancel()
+		if err := pool.Ping(ctx); err != nil {
+			httpx.Fail(w, http.StatusServiceUnavailable, "not_ready", "database unavailable")
+			return
+		}
+		httpx.JSON(w, http.StatusOK, map[string]string{"status": "ready"})
+	}
+}
+
+// defaultOutcome controls the mock provider. PAYMENT_FORCE_OUTCOME=fail makes
+// every charge fail (useful for exercising the release/compensation path in a
+// live demo); the default is success after a short delay.
+func defaultOutcome() payment.Outcome {
+	o := payment.Outcome{Result: payment.StatusSucceeded, Delay: payment.DelayShort}
+	switch strings.ToLower(os.Getenv("PAYMENT_FORCE_OUTCOME")) {
+	case "fail", "failed":
+		o.Result = payment.StatusFailed
+	}
+	if strings.EqualFold(os.Getenv("PAYMENT_FORCE_DELAY"), "long") {
+		o.Delay = payment.DelayLong
+	}
+	return o
+}

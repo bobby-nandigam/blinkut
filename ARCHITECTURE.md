@@ -1,0 +1,197 @@
+# Architecture
+
+Blinkut is a modular monolith in Go. Each bounded context owns its tables and is
+reachable from others only through a Go interface. It ships as one container for
+operational simplicity; the context boundaries are enforced in code, not folklore.
+
+## System
+
+```mermaid
+flowchart LR
+    client([Client])
+    subgraph api[API process]
+      cat[Catalog]
+      inv[Inventory]
+      co[Checkout saga]
+      pay[Payment mock]
+      exp[Expiry worker]
+    end
+    pg[(PostgreSQL\nsource of truth)]
+
+    client -->|GET products| cat
+    client -->|POST reserve| inv
+    client -->|POST checkout| co
+    client -->|GET order| co
+    co -->|confirm/release| inv
+    co -->|initiate| pay
+    pay -. signed webhook .-> co
+    exp -->|expire + restore| inv
+    cat --> pg
+    inv --> pg
+    co --> pg
+    pay --> pg
+    exp --> pg
+```
+
+The payment webhook is drawn dotted because it is an out-of-band callback: the
+mock provider POSTs back to `/api/payments/webhook` after a delay, exactly like a
+real PSP. Checkout never assumes payment completed just because it was initiated.
+
+## Database ownership
+
+| Table | Owner | Notes |
+|---|---|---|
+| `inventory` | inventory | Conservation `CHECK` + non-negative `CHECK`s |
+| `reservations` | inventory | Lifecycle, `expires_at`, partial index on ACTIVE |
+| `orders` | checkout | `UNIQUE(reservation_id)` → one order per reservation |
+| `idempotency_keys` | checkout | PK on key is the concurrency gate |
+| `payments` | payment | `UNIQUE(provider_ref)` |
+| `processed_webhooks` | checkout | Event-id dedup |
+| `outbox` | shared write, publisher owns | P1 |
+| `catalog_products` | catalog | Read model; advisory availability |
+| `users` | eval/auth | |
+
+## Data model
+
+```mermaid
+erDiagram
+    inventory ||--o{ reservations : "has"
+    reservations ||--o| orders : "becomes"
+    orders ||--o{ payments : "charged by"
+    inventory {
+      text store_id PK
+      text product_id PK
+      int total
+      int available
+      int reserved
+      int confirmed
+    }
+    reservations {
+      uuid id PK
+      text status
+      int qty
+      timestamptz expires_at
+    }
+    orders {
+      uuid id PK
+      uuid reservation_id UK
+      text status
+      bigint amount_cents
+    }
+    payments {
+      uuid id PK
+      text provider_ref UK
+      text status
+    }
+```
+
+## Reservation state machine
+
+```mermaid
+stateDiagram-v2
+    [*] --> ACTIVE: reserve (available -= qty)
+    ACTIVE --> CONFIRMED: payment ok (reserved→confirmed)
+    ACTIVE --> RELEASED: payment failed (reserved→available)
+    ACTIVE --> EXPIRED: TTL lapsed (reserved→available)
+    CONFIRMED --> [*]
+    RELEASED --> [*]
+    EXPIRED --> [*]
+```
+
+Every transition is a guarded `UPDATE ... WHERE status = 'ACTIVE' ...`, so it
+fires at most once. `Confirm`/`Release` treat an already-terminal reservation as
+an idempotent success (needed for webhook redelivery); only genuinely
+incompatible transitions return `ErrNotReservable`.
+
+## Order state machine
+
+```
+CREATED ─► PAYMENT_PENDING ─► CONFIRMED
+                 │
+                 ├─► PAYMENT_FAILED
+                 └─► CANCELLED        (compensation: payment unavailable,
+                                       or payment captured after TTL lapse)
+```
+
+`TransitionOrder` only moves from an explicit allowed-from set, so invalid or
+duplicate transitions are rejected at the DB.
+
+## Checkout saga
+
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant CO as Checkout
+    participant I as Inventory
+    participant P as Payment
+    C->>CO: POST /checkout (Idempotency-Key)
+    CO->>CO: claim idempotency key
+    alt key replay
+        CO-->>C: original order (stored response)
+    else new
+        CO->>I: get reservation (must be ACTIVE, owned)
+        CO->>CO: create order (UNIQUE reservation_id) → PAYMENT_PENDING
+        CO->>P: initiate charge
+        alt initiate fails
+            CO->>I: release reservation (compensate)
+            CO->>CO: order → CANCELLED
+            CO-->>C: 502
+        else ok
+            CO-->>C: 201 order PAYMENT_PENDING
+        end
+    end
+    Note over P,CO: later, out of band
+    P-->>CO: POST /payments/webhook (signed)
+    CO->>CO: verify sig, dedup event_id
+    alt SUCCEEDED
+        CO->>I: confirm reservation
+        alt reservation lapsed
+            CO->>CO: order → CANCELLED (flag refund)
+        else
+            CO->>CO: order → CONFIRMED
+        end
+    else FAILED
+        CO->>I: release reservation
+        CO->>CO: order → PAYMENT_FAILED
+    end
+```
+
+## Consistency guarantees
+
+- **No oversell:** atomic conditional decrement + DB `CHECK`s. Proven by
+  concurrency tests (unit and HTTP) — see README test results.
+- **Exactly-once effects, not exactly-once delivery:** webhooks are at-least-once;
+  idempotent effects (status-guarded transitions, `processed_webhooks` dedup,
+  idempotent confirm/release) make reprocessing safe.
+- **One order / one charge per reservation:** `UNIQUE(reservation_id)` +
+  idempotency key.
+- **Crash safety:** effects are applied before the event is marked processed, and
+  every effect is idempotent, so redelivery after a crash converges.
+
+## Failure handling
+
+| Failure | Behaviour |
+|---|---|
+| Payment provider unavailable at initiate | Release reservation, cancel order, 502 |
+| Payment delayed past reservation TTL | Confirm rejected; order CANCELLED, refund flagged |
+| Duplicate webhook | Deduped by `event_id`; effects idempotent |
+| Invalid webhook signature | 400, nothing applied, no detail leaked |
+| Retried checkout | Idempotency-Key replays original result |
+| Service restart mid-flight | Reservation TTL frees stock; idempotent webhook reprocessing |
+
+## Caching strategy (P2, planned)
+
+Catalog is served from its own read-model table, refreshed asynchronously from
+inventory events; it is explicitly not authoritative for stock. Reservation
+always re-checks PostgreSQL. Redis caching and the waiting room sit in front of
+catalog and reservation admission, never in the correctness path.
+
+## Scaling limitations & trade-offs
+
+- A single `(store_id, product_id)` row is a serialization point under extreme
+  contention. This is deliberate: it is the price of zero oversell. Hot products
+  are gated by the waiting room (P2) to bound concurrent writers.
+- Modular monolith over microservices: fewer moving parts for this scope; the
+  interface seams allow later extraction. See [docs/decisions/0001](docs/decisions/0001-modular-monolith.md).
+- In-process expiry worker by default; can be scaled out as a separate binary
+  because `ExpireDue` is safe to run concurrently.

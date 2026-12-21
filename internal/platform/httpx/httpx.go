@@ -69,6 +69,26 @@ func Middleware(maxBody int64, next http.Handler) http.Handler {
 	})
 }
 
+// Concurrency bounds the number of in-flight requests through the wrapped
+// handler. When the limit is reached it sheds with 429 + Retry-After instead of
+// queueing unboundedly and exhausting the database connection pool. A limit of 0
+// disables it.
+func Concurrency(limit int, next http.Handler) http.Handler {
+	if limit <= 0 {
+		return next
+	}
+	sem := make(chan struct{}, limit)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case sem <- struct{}{}:
+			defer func() { <-sem }()
+			next.ServeHTTP(w, r)
+		default:
+			RetryAfter(w, 1, "server at capacity")
+		}
+	})
+}
+
 func CorrelationID(ctx context.Context) string {
 	if v, ok := ctx.Value(correlationKey).(string); ok {
 		return v

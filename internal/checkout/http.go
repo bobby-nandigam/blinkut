@@ -9,17 +9,24 @@ import (
 	"github.com/bobby-nandigam/blinkut/internal/platform/httpx"
 )
 
+// Middleware wraps a handler (e.g. rate limiting). nil means identity.
+type Middleware func(http.HandlerFunc) http.HandlerFunc
+
 type Handler struct {
-	svc  *Service
-	auth *auth.Authenticator
+	svc    *Service
+	auth   *auth.Authenticator
+	rateMW Middleware
 }
 
-func NewHandler(svc *Service, a *auth.Authenticator) *Handler {
-	return &Handler{svc: svc, auth: a}
+func NewHandler(svc *Service, a *auth.Authenticator, rateMW Middleware) *Handler {
+	if rateMW == nil {
+		rateMW = func(h http.HandlerFunc) http.HandlerFunc { return h }
+	}
+	return &Handler{svc: svc, auth: a, rateMW: rateMW}
 }
 
 func (h *Handler) Register(mux *http.ServeMux) {
-	mux.HandleFunc("POST /api/checkout", h.auth.RequireUser(h.checkout))
+	mux.HandleFunc("POST /api/checkout", h.auth.RequireUser(h.rateMW(h.checkout)))
 	mux.HandleFunc("GET /api/orders/{id}", h.auth.RequireUser(h.orderStatus))
 	// The webhook authenticates with an HMAC signature, not a user token.
 	mux.HandleFunc("POST /api/payments/webhook", h.webhook)

@@ -6,10 +6,13 @@ package catalog
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
+	"time"
 
 	"github.com/bobby-nandigam/blinkut/internal/platform/httpx"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/redis/go-redis/v9"
 )
 
 type Product struct {
@@ -21,14 +24,47 @@ type Product struct {
 }
 
 type Service struct {
-	pool *pgxpool.Pool
+	pool     *pgxpool.Pool
+	cache    *redis.Client
+	cacheTTL time.Duration
 }
 
 func NewService(pool *pgxpool.Pool) *Service {
 	return &Service{pool: pool}
 }
 
+// WithCache enables Redis caching of store listings with the given TTL. Caching
+// is advisory: the cached availability is never treated as authoritative stock.
+func (s *Service) WithCache(rdb *redis.Client, ttl time.Duration) *Service {
+	s.cache = rdb
+	s.cacheTTL = ttl
+	return s
+}
+
+func cacheKey(storeID string) string { return "catalog:store:" + storeID }
+
 func (s *Service) ListByStore(ctx context.Context, storeID string) ([]Product, error) {
+	if s.cache != nil {
+		if b, err := s.cache.Get(ctx, cacheKey(storeID)).Bytes(); err == nil {
+			var cached []Product
+			if json.Unmarshal(b, &cached) == nil {
+				return cached, nil
+			}
+		}
+	}
+	products, err := s.loadFromDB(ctx, storeID)
+	if err != nil {
+		return nil, err
+	}
+	if s.cache != nil {
+		if b, err := json.Marshal(products); err == nil {
+			_ = s.cache.Set(ctx, cacheKey(storeID), b, s.cacheTTL).Err()
+		}
+	}
+	return products, nil
+}
+
+func (s *Service) loadFromDB(ctx context.Context, storeID string) ([]Product, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT store_id, product_id, name, price_cents, available_cached
 		  FROM catalog_products WHERE store_id = $1 ORDER BY product_id`, storeID)
@@ -58,7 +94,16 @@ func (s *Service) Upsert(ctx context.Context, p Product) error {
 		   SET name = EXCLUDED.name, price_cents = EXCLUDED.price_cents,
 		       available_cached = EXCLUDED.available_cached, updated_at = now()`,
 		p.StoreID, p.ProductID, p.Name, p.PriceCents, p.AvailableCached)
+	if err == nil {
+		s.invalidate(ctx, p.StoreID)
+	}
 	return err
+}
+
+func (s *Service) invalidate(ctx context.Context, storeID string) {
+	if s.cache != nil {
+		_ = s.cache.Del(ctx, cacheKey(storeID)).Err()
+	}
 }
 
 func (s *Service) Register(mux *http.ServeMux) {

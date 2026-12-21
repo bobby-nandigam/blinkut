@@ -29,7 +29,11 @@ import (
 	"github.com/bobby-nandigam/blinkut/internal/platform/config"
 	"github.com/bobby-nandigam/blinkut/internal/platform/db"
 	"github.com/bobby-nandigam/blinkut/internal/platform/httpx"
+	"github.com/bobby-nandigam/blinkut/internal/platform/redisx"
+	"github.com/bobby-nandigam/blinkut/internal/ratelimit"
+	"github.com/bobby-nandigam/blinkut/internal/waitingroom"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/redis/go-redis/v9"
 )
 
 func main() {
@@ -73,6 +77,24 @@ func main() {
 
 	catSvc := catalog.NewService(pool)
 
+	// --- Redis-backed spike protection (optional; degrades to pass-through) ---
+	var rdb *redis.Client
+	if cfg.RedisURL != "" {
+		rdb, err = redisx.Connect(rootCtx, cfg.RedisURL)
+		if err != nil {
+			log.Warn("redis unavailable; rate limiting, waiting room and caching disabled", "error", err)
+			rdb = nil
+		} else {
+			defer rdb.Close()
+			catSvc = catSvc.WithCache(rdb, cfg.CatalogCacheTTL)
+			log.Info("redis connected: rate limiting, waiting room and catalog cache enabled")
+		}
+	}
+	limiter := ratelimit.New(rdb)
+	room := waitingroom.New(rdb, cfg.WaitingRoomMax, cfg.WaitingRoomHold)
+	reserveMW := limiter.Wrapper(ratelimit.Rule{Name: "reserve", Rate: cfg.ReserveRate, Capacity: cfg.ReserveBurst, Key: ratelimit.PerUser})
+	checkoutMW := limiter.Wrapper(ratelimit.Rule{Name: "checkout", Rate: cfg.CheckoutRate, Capacity: cfg.CheckoutBurst, Key: ratelimit.PerUser})
+
 	// --- event plumbing (transactional outbox -> broker -> consumers) ---
 	var publisher *broker.Publisher
 	if len(cfg.KafkaBrokers) > 0 {
@@ -89,15 +111,17 @@ func main() {
 	mux.HandleFunc("GET /readyz", readiness(pool))
 
 	catSvc.Register(mux)
-	inventory.NewHandler(invSvc, authn).Register(mux)
-	checkout.NewHandler(coSvc, authn).Register(mux)
+	inventory.NewHandler(invSvc, authn, room, reserveMW).Register(mux)
+	checkout.NewHandler(coSvc, authn, checkoutMW).Register(mux)
 	admin.NewHandler(pool, publisher, authn).Register(mux)
 	if cfg.EvalEnabled {
 		eval.NewService(pool, invSvc, catSvc, authn, cfg.UnitPriceCents).Register(mux)
 		log.Warn("eval endpoints ENABLED (POST /api/eval/setup)")
 	}
 
-	handler := httpx.Middleware(cfg.MaxBodyBytes, mux)
+	// Backpressure (outermost): bound in-flight requests so excess load is shed
+	// with 429 immediately instead of queueing and exhausting the DB pool.
+	handler := httpx.Concurrency(cfg.MaxInflight, httpx.Middleware(cfg.MaxBodyBytes, mux))
 	srv := &http.Server{
 		Addr:              ":" + cfg.Port,
 		Handler:           handler,

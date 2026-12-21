@@ -1,6 +1,7 @@
 package inventory
 
 import (
+	"context"
 	"errors"
 	"net/http"
 
@@ -12,17 +13,34 @@ import (
 // sale. Tune per product class if needed.
 const maxReserveQty = 10
 
-type Handler struct {
-	svc  *Service
-	auth *auth.Authenticator
+// Gate is the waiting-room admission control. A nil gate admits everyone.
+type Gate interface {
+	Enter(ctx context.Context, product string) (token string, ok bool, err error)
+	Leave(ctx context.Context, product, token string)
 }
 
-func NewHandler(svc *Service, a *auth.Authenticator) *Handler {
-	return &Handler{svc: svc, auth: a}
+// Middleware wraps a handler (e.g. rate limiting). nil means identity.
+type Middleware func(http.HandlerFunc) http.HandlerFunc
+
+type Handler struct {
+	svc    *Service
+	auth   *auth.Authenticator
+	gate   Gate
+	rateMW Middleware
 }
+
+func NewHandler(svc *Service, a *auth.Authenticator, gate Gate, rateMW Middleware) *Handler {
+	if rateMW == nil {
+		rateMW = identity
+	}
+	return &Handler{svc: svc, auth: a, gate: gate, rateMW: rateMW}
+}
+
+func identity(h http.HandlerFunc) http.HandlerFunc { return h }
 
 func (h *Handler) Register(mux *http.ServeMux) {
-	mux.HandleFunc("POST /api/cart/reserve", h.auth.RequireUser(h.reserve))
+	// Order: authenticate (sets user id) -> per-user rate limit -> handler.
+	mux.HandleFunc("POST /api/cart/reserve", h.auth.RequireUser(h.rateMW(h.reserve)))
 }
 
 type reserveRequest struct {
@@ -44,6 +62,17 @@ func (h *Handler) reserve(w http.ResponseWriter, r *http.Request) {
 	if req.Qty <= 0 || req.Qty > maxReserveQty {
 		httpx.Fail(w, http.StatusBadRequest, "bad_request", "qty must be between 1 and 10")
 		return
+	}
+
+	// Waiting room: bound concurrent attempts on this product. Shed cleanly if full.
+	product := req.StoreID + ":" + req.ProductID
+	if h.gate != nil {
+		token, ok, err := h.gate.Enter(r.Context(), product)
+		if err == nil && !ok {
+			httpx.RetryAfter(w, 1, "waiting room full for this product; retry shortly")
+			return
+		}
+		defer h.gate.Leave(r.Context(), product, token)
 	}
 
 	userID := auth.UserID(r.Context())

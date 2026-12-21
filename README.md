@@ -5,10 +5,10 @@ A production-minded flash-sale backend built around one hard requirement:
 the single source of truth; correctness is enforced by database constraints and
 atomic conditional writes, not by application-level checks.
 
-> Status: **P0 (correctness core) and P1 (event-driven reliability) complete and
-> verified.** P2 (caching / waiting room / load tests) and P3 (metrics dashboard,
-> AI-ops copilot, public deployment) are in progress. This README describes only
-> what actually exists and has been tested — see [Implemented vs pending](#implemented-vs-pending).
+> Status: **P0 (correctness), P1 (event-driven reliability) and P2 (spike
+> protection + load test) complete and verified.** P3 (metrics dashboard, AI-ops
+> copilot, public deployment) is in progress. This README describes only what
+> actually exists and has been tested — see [Implemented vs pending](#implemented-vs-pending).
 
 ## Architecture summary
 
@@ -152,6 +152,17 @@ projection; one `order_confirmed` notification recorded; both consumer groups
 deduped all 6 events. End-to-end broker test (`internal/pipeline`) passes,
 including out-of-order projection guard and idempotent redelivery.
 
+**Load test (P2, local benchmark — full `k6` output in `loadtest/results/`):**
+flash-sale spike, `STOCK=2000`, 500 users, arrival target 3000 iter/s, against a
+single API instance + local Postgres/Redis/Redpanda. Achieved ~1,700 iters/s
+(~1,800 HTTP req/s), reserve p50 0.93ms / p95 2.84ms / p99 80ms, end-to-end p50
+0.94ms / p95 48ms / p99 338ms. Of ~68k attempts: **2,000 reserved, 2,000
+confirmed, 2,000/2,000 idempotent replays returned the original order, 66,288
+shed as 409**. **Oversell from DB state = 0** (`available=0 reserved=0
+confirmed=2000`). Live per-user rate limiting also verified (90 rapid reserves →
+55 OK, 35× `429` with `Retry-After`). This is a local benchmark; a deployed one
+is added in P3.
+
 ## Implemented vs pending
 
 **Implemented & tested (P0):**
@@ -171,9 +182,13 @@ including out-of-order projection guard and idempotent redelivery.
 - **Event replay** from the outbox and **dead-letter** store with safe replay.
 - Standalone `cmd/worker` (relay + consumers) and `cmd/expiry-worker`.
 - Documented event catalogue with accurate delivery guarantees (see `docs/events`).
+- **Per-user/per-IP rate limiting** (Redis token bucket, fails open).
+- **Waiting room**: self-healing per-product concurrency admission (sheds 429).
+- **Backpressure**: bounded in-flight requests shed with 429 + Retry-After.
+- **Catalog caching** in Redis with TTL + event-driven invalidation.
+- **k6 load test** with oversell verified from DB state (see `loadtest`).
 
 **Pending:**
-- P2: Redis caching, rate limiting, waiting room, backpressure, k6 load test.
 - P3: Prometheus/Grafana dashboard, AI-ops copilot, public Render deployment.
 
 ## AI tool usage disclosure

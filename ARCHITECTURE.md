@@ -209,12 +209,28 @@ flowchart LR
   `POST /internal/replay` re-publishes history; `POST /internal/dlq/replay`
   re-drives dead letters. See [docs/events](docs/events/README.md).
 
-## Caching strategy (P2, planned)
+## Caching & spike protection (P2)
 
 Catalog is served from its own read-model table, refreshed asynchronously from
-inventory events; it is explicitly not authoritative for stock. Reservation
-always re-checks PostgreSQL. Redis caching and the waiting room sit in front of
-catalog and reservation admission, never in the correctness path.
+inventory events; it is explicitly not authoritative for stock. A Redis cache
+(TTL + event-driven invalidation) sits in front of listings. Reservation always
+re-checks PostgreSQL — Redis is never in the correctness path.
+
+Spike protection, all Redis-backed and all **fail-open** (a Redis blip degrades
+protection but never blocks a sale or risks oversell, which Postgres still
+guarantees):
+
+- **Rate limiting** — token bucket per user (reserve, checkout) and per IP,
+  atomic via a Lua script so it is correct across instances. 429 + Retry-After.
+- **Waiting room** — a self-healing sliding-window concurrency gate per product
+  (sorted set keyed by product, members expire by hold-TTL) bounds concurrent
+  reservation attempts on a hot row. One request = one slot; stale holders are
+  reclaimed automatically. Shed with 429.
+- **Backpressure** — an in-flight semaphore (outermost middleware) sheds excess
+  load with 429 before it can exhaust the DB pool.
+
+Verified by a k6 spike with oversell checked against the database — see
+[loadtest](loadtest/README.md): 2,000 units, ~68k attempts, 0 oversell.
 
 ## Scaling limitations & trade-offs
 

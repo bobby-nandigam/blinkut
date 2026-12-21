@@ -35,6 +35,15 @@ type Config struct {
 	RelayInterval   time.Duration
 	RelayBatch      int
 	RunConsumers    bool
+
+	ReserveRate     int
+	ReserveBurst    int
+	CheckoutRate    int
+	CheckoutBurst   int
+	WaitingRoomMax  int
+	WaitingRoomHold time.Duration
+	MaxInflight     int
+	CatalogCacheTTL time.Duration
 }
 
 func Load() (Config, error) {
@@ -62,6 +71,14 @@ func Load() (Config, error) {
 		RelayInterval:   getdur("RELAY_INTERVAL", 1*time.Second),
 		RelayBatch:      getint("RELAY_BATCH", 200),
 		RunConsumers:    getbool("RUN_CONSUMERS", true),
+		ReserveRate:     getint("RESERVE_RATE", 5),
+		ReserveBurst:    getint("RESERVE_BURST", 10),
+		CheckoutRate:    getint("CHECKOUT_RATE", 5),
+		CheckoutBurst:   getint("CHECKOUT_BURST", 10),
+		WaitingRoomMax:  getint("WAITING_ROOM_MAX", 100),
+		WaitingRoomHold: getdur("WAITING_ROOM_HOLD", 5*time.Second),
+		MaxInflight:     getint("MAX_INFLIGHT", 500),
+		CatalogCacheTTL: getdur("CATALOG_CACHE_TTL", 2*time.Second),
 	}
 	// Event plumbing is optional: with no brokers configured the relay and
 	// consumers stay off and the core transactional path runs unchanged.

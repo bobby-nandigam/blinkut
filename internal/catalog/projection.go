@@ -34,5 +34,6 @@ func (s *Service) Project(ctx context.Context, env events.Envelope) error {
 	if err != nil {
 		return fmt.Errorf("project catalog availability: %w", err)
 	}
+	s.invalidate(ctx, inv.StoreID)
 	return nil
 }

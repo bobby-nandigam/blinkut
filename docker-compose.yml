@@ -58,7 +58,7 @@ services:
       DATABASE_URL: postgres://blinkut:blinkut@postgres:5432/blinkut?sslmode=disable
       REDIS_URL: redis://redis:6379/0
       JWT_SECRET: ${JWT_SECRET:-dev-jwt-secret-change-me}
-      WEBHOOK_SECRET: ${WEBHOOK_SECRET:-whsec_set_me_from_the_assessment_brief}
+      WEBHOOK_SECRET: ${WEBHOOK_SECRET:-whsec_local_dev_only}
       SERVICE_TOKEN: ${SERVICE_TOKEN:-dev-service-token}
       EVAL_ENABLED: ${EVAL_ENABLED:-true}
       PORT: "8080"

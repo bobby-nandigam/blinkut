@@ -101,7 +101,7 @@ Run the API directly against a local Postgres instead:
 
 ```bash
 export DATABASE_URL=postgres://blinkut:blinkut@localhost:5432/blinkut?sslmode=disable
-export JWT_SECRET=dev-jwt-secret WEBHOOK_SECRET=whsec_set_me_from_the_assessment_brief EVAL_ENABLED=true
+export JWT_SECRET=dev-jwt-secret WEBHOOK_SECRET=whsec_local_dev_only EVAL_ENABLED=true
 go run ./cmd/api
 ```
 
@@ -130,6 +130,22 @@ go test ./...
 go test -race ./internal/inventory/ ./internal/checkout/ -run 'NoOversell|Concurrent'
 ```
 
+## Test logins
+
+There are no passwords — customers authenticate with a **JWT Bearer token**.
+Obtain test tokens from the eval endpoint (enabled on the live link and whenever
+`EVAL_ENABLED=true`); it seeds stock and returns ready-to-use users:
+
+```bash
+curl -XPOST $URL/api/eval/setup -H 'Content-Type: application/json' \
+  -d '{"store_id":"store-1","product_id":"product-1","stock":100,"users":3}'
+# -> {"users":[{"id":"<uuid>","token":"<JWT>"}, ...]}
+```
+
+Use any returned `token` as `Authorization: Bearer <token>` for `/api/cart/reserve`,
+`/api/checkout`, and `/api/orders/:id`. Internal endpoints (`/internal/*`) use the
+`X-Service-Token` header instead.
+
 ## API examples
 
 ```bash
@@ -137,7 +153,7 @@ go test -race ./internal/inventory/ ./internal/checkout/ -run 'NoOversell|Concur
 curl -XPOST localhost:8080/api/eval/setup -H 'Content-Type: application/json' \
   -d '{"store_id":"store-1","product_id":"product-1","stock":100,"users":1}'
 
-TOKEN=...   # from the response
+TOKEN=...   # a token from the response
 
 # 1. catalog
 curl localhost:8080/api/stores/store-1/products
@@ -245,10 +261,20 @@ quiet window, and 401s without the service token.
 - Live **eventing** needs a Kafka broker (free deploy runs it dormant; no free
   broker exists). Everything else runs free and persistent.
 
-## AI tool usage disclosure
+## AI usage log
 
-This codebase was written with Claude Code (Opus 4.8) pair-programming with the
-author: design decisions, schema, and the concurrency-safety approach were
-directed and reviewed by a human; tests were run and must pass before any claim
-of completeness. No test results, benchmarks, or deployment claims in this
-repository are fabricated.
+AI tool: **Claude Code (Opus 4.8)**, used as a pair programmer throughout. The
+author directs the design, reviews every change, and must be able to explain
+every line (per the Round-2 rules).
+
+| Area | How AI was used | Human ownership |
+|---|---|---|
+| Architecture & data model | Drafted options; chose modular monolith + Postgres-authority | Design decisions, trade-offs reviewed and owned |
+| Concurrency / no-oversell | Implemented atomic SQL + CHECK constraints | Invariants specified and verified by the author |
+| Saga, idempotency, webhook | Implemented against the spec contracts | Logic reviewed line-by-line; one ordering bug caught in review |
+| Tests & load test | Wrote unit/integration/concurrency/k6 | Author ran them; **no result is fabricated** |
+| Docs & deploy | Drafted README/ARCHITECTURE/render.yaml | Verified against the live link |
+
+Guarantees: no test result, benchmark, or deployment claim here is invented —
+each was produced by running the code (see `loadtest/results/` for raw k6
+output). Nothing was shipped that the author cannot explain.

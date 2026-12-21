@@ -109,6 +109,7 @@ func main() {
 
 	// --- routing ---
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /{$}", root) // exact "/" only
 	mux.HandleFunc("GET /healthz", health)
 	mux.HandleFunc("GET /readyz", readiness(pool))
 	mux.Handle("GET /metrics", metrics.Handler())
@@ -206,6 +207,25 @@ func sampleActiveReservations(ctx context.Context, pool *pgxpool.Pool) {
 
 func health(w http.ResponseWriter, _ *http.Request) {
 	httpx.JSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+// root is a human-facing landing page so the live link shows the service is up
+// (and how to use it) when opened in a browser, instead of a 404.
+func root(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_, _ = w.Write([]byte(`<!doctype html><html><head><meta charset="utf-8">
+<title>Blinkut Flash-Sale API</title>
+<style>body{font:15px/1.5 system-ui,sans-serif;max-width:46rem;margin:3rem auto;padding:0 1rem;color:#111}
+code{background:#f2f2f2;padding:.1rem .3rem;border-radius:3px}h1{margin-bottom:.2rem}a{color:#06c}</style></head>
+<body><h1>Blinkut</h1><p>Flash-sale backend &mdash; live and healthy. This is a JSON API, not a UI.</p>
+<p>Health: <a href="/healthz">/healthz</a> &middot; Readiness: <a href="/readyz">/readyz</a> &middot; Metrics: <a href="/metrics">/metrics</a></p>
+<h3>Try it</h3><pre><code>curl -XPOST $URL/api/eval/setup -H 'Content-Type: application/json' \
+  -d '{"store_id":"store-1","product_id":"product-1","stock":100,"users":1}'
+# then use a returned token:
+curl $URL/api/stores/store-1/products
+curl -XPOST $URL/api/cart/reserve -H "Authorization: Bearer &lt;token&gt;" \
+  -H 'Content-Type: application/json' -d '{"store_id":"store-1","product_id":"product-1","qty":2}'</code></pre>
+<p>Contracts in <code>openapi.yaml</code>; design in <code>ARCHITECTURE.md</code>.</p></body></html>`))
 }
 
 func readiness(pool interface {

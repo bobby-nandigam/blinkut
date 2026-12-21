@@ -30,7 +30,7 @@ waiting room, backpressure, eval setup, metrics, and the AI-ops copilot.
 2. Render dashboard → **New → Blueprint** → connect GitHub → pick the repo.
 3. Set the two `sync: false` secrets it prompts for:
    - `DATABASE_URL` = your Neon **direct** connection string (from above)
-   - `WEBHOOK_SECRET` = `whsec_set_me_from_the_assessment_brief`
+   - `WEBHOOK_SECRET` = the deployment webhook secret from the assessment brief
 4. **Apply.** Render creates the Key Value and the API web service and builds the
    Docker image. `JWT_SECRET` and `SERVICE_TOKEN` are auto-generated; migrations
    self-apply against Neon on boot.

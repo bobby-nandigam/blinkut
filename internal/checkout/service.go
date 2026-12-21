@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/bobby-nandigam/blinkut/internal/events"
 	"github.com/bobby-nandigam/blinkut/internal/inventory"
 	"github.com/bobby-nandigam/blinkut/internal/payment"
 )
@@ -127,7 +128,7 @@ func (s *Service) compensate(ctx context.Context, order Order) {
 		!errors.Is(err, inventory.ErrNotReservable) {
 		s.log.Error("compensate: release reservation", "order_id", order.ID, "error", err)
 	}
-	if _, err := s.repo.TransitionOrder(ctx, order.ID, StatusCancelled, StatusPaymentPending); err != nil {
+	if _, err := s.repo.TransitionOrder(ctx, order.ID, StatusCancelled, events.OrderCancelled, StatusPaymentPending); err != nil {
 		s.log.Error("compensate: cancel order", "order_id", order.ID, "error", err)
 	}
 }
@@ -193,7 +194,7 @@ func (s *Service) applyWebhook(ctx context.Context, evt payment.WebhookPayload) 
 			// Payment captured but the reservation lapsed (TTL) before the
 			// webhook arrived. We cannot fulfil: cancel and flag for refund.
 			// Checkout must never confirm inventory it no longer holds.
-			_, _ = s.repo.TransitionOrder(ctx, order.ID, StatusCancelled,
+			_, _ = s.repo.TransitionOrder(ctx, order.ID, StatusCancelled, events.OrderCancelled,
 				StatusPaymentPending, StatusCreated)
 			s.log.Warn("payment captured for lapsed reservation; refund required",
 				"order_id", order.ID, "provider_ref", evt.ProviderRef)
@@ -202,7 +203,7 @@ func (s *Service) applyWebhook(ctx context.Context, evt payment.WebhookPayload) 
 		if cerr != nil {
 			return cerr
 		}
-		_, err = s.repo.TransitionOrder(ctx, order.ID, StatusConfirmed,
+		_, err = s.repo.TransitionOrder(ctx, order.ID, StatusConfirmed, events.OrderConfirmed,
 			StatusPaymentPending, StatusCreated)
 		return err
 
@@ -211,7 +212,9 @@ func (s *Service) applyWebhook(ctx context.Context, evt payment.WebhookPayload) 
 			!errors.Is(rerr, inventory.ErrNotReservable) {
 			return rerr
 		}
-		_, err = s.repo.TransitionOrder(ctx, order.ID, StatusPaymentFailed, StatusPaymentPending)
+		// No order event here: the PaymentFailed event (from the payment service)
+		// is what the notification worker reacts to for a failed payment.
+		_, err = s.repo.TransitionOrder(ctx, order.ID, StatusPaymentFailed, "", StatusPaymentPending)
 		return err
 
 	default:

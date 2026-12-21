@@ -6,46 +6,68 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 )
 
 type Config struct {
-	Port             string
-	DatabaseURL      string
-	RedisURL         string
-	JWTSecret        string
-	WebhookSecret    string
-	ServiceToken     string // shared secret for internal/service-to-service calls
-	EvalEnabled      bool
-	ReservationTTL   time.Duration
-	PaymentBaseURL   string // where the mock provider calls our webhook
-	MaxBodyBytes     int64
-	RequestTimeout   time.Duration
-	Env              string
-	UnitPriceCents   int64
-	RunExpiryWorker  bool
-	ExpiryInterval   time.Duration
-	ExpiryBatch      int
+	Port            string
+	DatabaseURL     string
+	RedisURL        string
+	JWTSecret       string
+	WebhookSecret   string
+	ServiceToken    string // shared secret for internal/service-to-service calls
+	EvalEnabled     bool
+	ReservationTTL  time.Duration
+	PaymentBaseURL  string // where the mock provider calls our webhook
+	MaxBodyBytes    int64
+	RequestTimeout  time.Duration
+	Env             string
+	UnitPriceCents  int64
+	RunExpiryWorker bool
+	ExpiryInterval  time.Duration
+	ExpiryBatch     int
+
+	KafkaBrokers    []string
+	KafkaTopic      string
+	KafkaPartitions int
+	RunRelay        bool
+	RelayInterval   time.Duration
+	RelayBatch      int
+	RunConsumers    bool
 }
 
 func Load() (Config, error) {
 	c := Config{
-		Port:           getenv("PORT", "8080"),
-		DatabaseURL:    os.Getenv("DATABASE_URL"),
-		RedisURL:       os.Getenv("REDIS_URL"),
-		JWTSecret:      os.Getenv("JWT_SECRET"),
-		WebhookSecret:  os.Getenv("WEBHOOK_SECRET"),
-		ServiceToken:   os.Getenv("SERVICE_TOKEN"),
-		EvalEnabled:    getbool("EVAL_ENABLED", false),
-		ReservationTTL: getdur("RESERVATION_TTL", 2*time.Minute),
-		PaymentBaseURL: getenv("PAYMENT_BASE_URL", "http://localhost:8080"),
-		MaxBodyBytes:   int64(getint("MAX_BODY_BYTES", 1<<20)),
+		Port:            getenv("PORT", "8080"),
+		DatabaseURL:     os.Getenv("DATABASE_URL"),
+		RedisURL:        os.Getenv("REDIS_URL"),
+		JWTSecret:       os.Getenv("JWT_SECRET"),
+		WebhookSecret:   os.Getenv("WEBHOOK_SECRET"),
+		ServiceToken:    os.Getenv("SERVICE_TOKEN"),
+		EvalEnabled:     getbool("EVAL_ENABLED", false),
+		ReservationTTL:  getdur("RESERVATION_TTL", 2*time.Minute),
+		PaymentBaseURL:  getenv("PAYMENT_BASE_URL", "http://localhost:8080"),
+		MaxBodyBytes:    int64(getint("MAX_BODY_BYTES", 1<<20)),
 		RequestTimeout:  getdur("REQUEST_TIMEOUT", 10*time.Second),
 		Env:             getenv("ENV", "development"),
 		UnitPriceCents:  int64(getint("UNIT_PRICE_CENTS", 999)),
 		RunExpiryWorker: getbool("RUN_EXPIRY_WORKER", true),
 		ExpiryInterval:  getdur("EXPIRY_INTERVAL", 5*time.Second),
 		ExpiryBatch:     getint("EXPIRY_BATCH", 500),
+		KafkaBrokers:    splitCSV(getenv("KAFKA_BROKERS", "")),
+		KafkaTopic:      getenv("KAFKA_TOPIC", "blinkut.events"),
+		KafkaPartitions: getint("KAFKA_PARTITIONS", 6),
+		RunRelay:        getbool("RUN_RELAY", true),
+		RelayInterval:   getdur("RELAY_INTERVAL", 1*time.Second),
+		RelayBatch:      getint("RELAY_BATCH", 200),
+		RunConsumers:    getbool("RUN_CONSUMERS", true),
+	}
+	// Event plumbing is optional: with no brokers configured the relay and
+	// consumers stay off and the core transactional path runs unchanged.
+	if len(c.KafkaBrokers) == 0 {
+		c.RunRelay = false
+		c.RunConsumers = false
 	}
 	if c.DatabaseURL == "" {
 		return c, fmt.Errorf("DATABASE_URL is required")
@@ -57,6 +79,20 @@ func Load() (Config, error) {
 		return c, fmt.Errorf("WEBHOOK_SECRET is required")
 	}
 	return c, nil
+}
+
+func splitCSV(s string) []string {
+	if s == "" {
+		return nil
+	}
+	parts := strings.Split(s, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 func getenv(k, def string) string {

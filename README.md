@@ -5,8 +5,8 @@ A production-minded flash-sale backend built around one hard requirement:
 the single source of truth; correctness is enforced by database constraints and
 atomic conditional writes, not by application-level checks.
 
-> Status: **P0 (correctness core) complete and verified.** P1 (durable outbox +
-> broker), P2 (caching / waiting room / load tests), and P3 (metrics dashboard,
+> Status: **P0 (correctness core) and P1 (event-driven reliability) complete and
+> verified.** P2 (caching / waiting room / load tests) and P3 (metrics dashboard,
 > AI-ops copilot, public deployment) are in progress. This README describes only
 > what actually exists and has been tested — see [Implemented vs pending](#implemented-vs-pending).
 
@@ -24,6 +24,7 @@ another's tables.
 | **checkout** | The purchase saga: validate → order → pay → confirm/release. Owns idempotency and the payment webhook. |
 | **payment** | Mock PSP: initiates charges, signs and delivers webhooks asynchronously. |
 | **expiry worker** | Returns stock from reservations past their TTL. Runs in-process and as a standalone binary. |
+| **outbox relay + consumers** | Publishes committed events to Redpanda; catalog-projection and notification-worker consume them idempotently. Run in-process or as `cmd/worker`. |
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the data model, state machines, and
 failure handling, and [docs/decisions](docs/decisions) for the trade-offs.
@@ -53,9 +54,12 @@ failure handling, and [docs/decisions](docs/decisions) for the trade-offs.
 
 ```bash
 cp .env.example .env            # adjust secrets
-docker compose up --build       # Postgres + API on :8080, migrations auto-applied
+docker compose up --build       # Postgres + Redpanda + API on :8080, migrations auto-applied
 curl localhost:8080/healthz
 ```
+
+The API runs the outbox relay and both event consumers in-process. Leave
+`KAFKA_BROKERS` empty to run the core transactional path with eventing disabled.
 
 Run the API directly against a local Postgres instead:
 
@@ -140,6 +144,14 @@ payment captured for a lapsed reservation → CANCELLED (refund flagged).
 **Signature verification:** valid/tampered/wrong-secret/stale-timestamp/
 malformed-header cases all pass; constant-time comparison; freshness window 5m.
 
+**Event pipeline (P1, against real Redpanda + live API):**
+a checkout produced 6 events (InventoryReserved/Confirmed, OrderCreated/Confirmed,
+PaymentInitiated/Succeeded), **all 6 published, 0 pending** (relay working);
+catalog `available_cached` converged from 100 → 90 via the InventoryConfirmed
+projection; one `order_confirmed` notification recorded; both consumer groups
+deduped all 6 events. End-to-end broker test (`internal/pipeline`) passes,
+including out-of-order projection guard and idempotent redelivery.
+
 ## Implemented vs pending
 
 **Implemented & tested (P0):**
@@ -154,10 +166,13 @@ malformed-header cases all pass; constant-time comparison; freshness window 5m.
 - Eval setup endpoint (gated by `EVAL_ENABLED`).
 - Catalog read model (served from its own table, off the hot path).
 - Docker Compose, embedded migrations, health/readiness.
+- **Transactional outbox** (events committed with business state) + relay to Redpanda.
+- **Idempotent consumers** (consumer-side dedup) — catalog projection + notification worker.
+- **Event replay** from the outbox and **dead-letter** store with safe replay.
+- Standalone `cmd/worker` (relay + consumers) and `cmd/expiry-worker`.
+- Documented event catalogue with accurate delivery guarantees (see `docs/events`).
 
 **Pending:**
-- P1: transactional outbox publisher + Redpanda broker + notification worker +
-  catalog event consumer + event replay + DLQ.
 - P2: Redis caching, rate limiting, waiting room, backpressure, k6 load test.
 - P3: Prometheus/Grafana dashboard, AI-ops copilot, public Render deployment.
 

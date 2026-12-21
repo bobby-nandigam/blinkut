@@ -46,7 +46,9 @@ func (f *fakePayments) Initiate(_ context.Context, orderID string, _ int64) (str
 	return ref, nil
 }
 
-func (f *fakePayments) Settle(context.Context, string, payment.Status) (bool, error) { return true, nil }
+func (f *fakePayments) Settle(context.Context, string, payment.Status) (bool, error) {
+	return true, nil
+}
 
 func (f *fakePayments) OrderID(_ context.Context, ref string) (string, error) {
 	f.mu.Lock()

@@ -38,7 +38,8 @@ func New(t *testing.T) *pgxpool.Pool {
 func Truncate(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	_, err := pool.Exec(context.Background(), `
-		TRUNCATE processed_webhooks, outbox, payments, idempotency_keys,
+		TRUNCATE processed_webhooks, processed_events, dead_letter_events,
+		         notifications, outbox, payments, idempotency_keys,
 		         orders, reservations, catalog_products, inventory, users
 		RESTART IDENTITY CASCADE`)
 	if err != nil {

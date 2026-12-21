@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/bobby-nandigam/blinkut/internal/events"
+	"github.com/bobby-nandigam/blinkut/internal/outbox"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -90,7 +92,13 @@ func (r *PostgresRepo) SaveIdempotencyResponse(ctx context.Context, key, orderID
 var ErrDuplicateReservationOrder = errors.New("reservation already has an order")
 
 func (r *PostgresRepo) CreateOrder(ctx context.Context, o Order) (Order, error) {
-	err := r.pool.QueryRow(ctx, `
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return Order{}, err
+	}
+	defer tx.Rollback(ctx)
+
+	err = tx.QueryRow(ctx, `
 		INSERT INTO orders (reservation_id, store_id, product_id, qty, user_id, status, amount_cents)
 		VALUES ($1, $2, $3, $4, NULLIF($5,''), 'PAYMENT_PENDING', $6)
 		RETURNING id, created_at`,
@@ -104,6 +112,12 @@ func (r *PostgresRepo) CreateOrder(ctx context.Context, o Order) (Order, error) 
 		return Order{}, fmt.Errorf("create order: %w", err)
 	}
 	o.Status = StatusPaymentPending
+	if err := emitOrderEvent(ctx, tx, events.OrderCreated, o); err != nil {
+		return Order{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return Order{}, err
+	}
 	return o, nil
 }
 
@@ -138,21 +152,61 @@ func (r *PostgresRepo) GetOrderByReservation(ctx context.Context, reservationID 
 	return r.GetOrder(ctx, id)
 }
 
-// TransitionOrder moves an order to `to` only from one of `from`. Returns true
-// if this call performed the transition (guards against invalid/duplicate moves).
-func (r *PostgresRepo) TransitionOrder(ctx context.Context, orderID string, to OrderStatus, from ...OrderStatus) (bool, error) {
+// TransitionOrder moves an order to `to` only from one of `from`, and emits
+// `eventType` (if non-empty) in the SAME transaction, but only when the
+// transition actually happens. This makes the event fire exactly once even
+// under webhook redelivery. Returns true if this call performed the transition.
+func (r *PostgresRepo) TransitionOrder(ctx context.Context, orderID string, to OrderStatus, eventType string, from ...OrderStatus) (bool, error) {
 	fromStr := make([]string, len(from))
 	for i, s := range from {
 		fromStr[i] = string(s)
 	}
-	tag, err := r.pool.Exec(ctx,
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback(ctx)
+
+	var o Order
+	var userID *string
+	err = tx.QueryRow(ctx,
 		`UPDATE orders SET status = $2, updated_at = now()
-		  WHERE id = $1 AND status = ANY($3)`,
-		orderID, string(to), fromStr)
+		  WHERE id = $1 AND status = ANY($3)
+		 RETURNING id, reservation_id, store_id, product_id, qty, COALESCE(user_id,''), status, amount_cents`,
+		orderID, string(to), fromStr).
+		Scan(&o.ID, &o.ReservationID, &o.StoreID, &o.ProductID, &o.Qty, &userID, &o.Status, &o.AmountCents)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil // not in an allowed source state: no-op
+	}
 	if err != nil {
 		return false, fmt.Errorf("transition order: %w", err)
 	}
-	return tag.RowsAffected() == 1, nil
+	if userID != nil {
+		o.UserID = *userID
+	}
+	if eventType != "" {
+		if err := emitOrderEvent(ctx, tx, eventType, o); err != nil {
+			return false, err
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func emitOrderEvent(ctx context.Context, tx pgx.Tx, eventType string, o Order) error {
+	_, err := outbox.Insert(ctx, tx, outbox.Event{
+		Type:         eventType,
+		AggregateID:  o.ID,
+		PartitionKey: o.ID,
+		Payload: events.OrderChanged{
+			OrderID: o.ID, ReservationID: o.ReservationID, StoreID: o.StoreID,
+			ProductID: o.ProductID, Qty: o.Qty, UserID: o.UserID,
+			Status: string(o.Status), AmountCents: o.AmountCents,
+		},
+	})
+	return err
 }
 
 // MarkWebhookProcessed records an event_id for de-duplication. Returns true if

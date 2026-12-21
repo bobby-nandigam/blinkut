@@ -179,6 +179,36 @@ sequenceDiagram
 | Retried checkout | Idempotency-Key replays original result |
 | Service restart mid-flight | Reservation TTL frees stock; idempotent webhook reprocessing |
 
+## Event flow & transactional outbox (P1)
+
+Business state and the event describing it are written in **one** transaction:
+every state-changing repo method calls `outbox.Insert(tx, ...)` before commit.
+A relay then publishes committed-but-unpublished events to Redpanda and marks
+them published — never "update state and publish" as two operations that can
+diverge.
+
+```mermaid
+flowchart LR
+    tx["business tx\n(state + outbox row)"] --> pg[(outbox table)]
+    pg --> relay[outbox relay\nSKIP LOCKED, id order]
+    relay --> rp{{Redpanda\nblinkut.events}}
+    rp --> cat[catalog-projection\ngroup]
+    rp --> notif[notification-worker\ngroup]
+    cat --> rm[(catalog_products\navailable_cached)]
+    notif --> nt[(notifications)]
+    cat -. dedup/DLQ .-> pe[(processed_events /\ndead_letter_events)]
+    notif -. dedup/DLQ .-> pe
+```
+
+- **Partitioning/ordering:** key = aggregate (`store:product` or `order:<id>`),
+  so one aggregate's events stay ordered on one partition. No global order.
+- **Delivery:** at-least-once; effects are idempotent (consumer dedup via
+  `processed_events`, version-guarded projection, `UNIQUE(event_id)` notifications).
+- **Failure/replay:** publish failure leaves rows unpublished for the next tick;
+  a handler that exhausts its retry budget is written to `dead_letter_events`.
+  `POST /internal/replay` re-publishes history; `POST /internal/dlq/replay`
+  re-drives dead letters. See [docs/events](docs/events/README.md).
+
 ## Caching strategy (P2, planned)
 
 Catalog is served from its own read-model table, refreshed asynchronously from

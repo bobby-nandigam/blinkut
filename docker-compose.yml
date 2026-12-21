@@ -1,5 +1,5 @@
-# Local development stack. Redis and the message broker (Redpanda) are added in
-# P1/P2; P0 needs only PostgreSQL and the API.
+# Local development stack: PostgreSQL + Redpanda (Kafka API) + the API, which
+# runs the outbox relay and event consumers in-process. Redis arrives in P2.
 services:
   postgres:
     image: postgres:16-alpine
@@ -17,10 +17,30 @@ services:
       timeout: 3s
       retries: 10
 
+  redpanda:
+    image: redpandadata/redpanda:latest
+    command:
+      - redpanda
+      - start
+      - --mode=dev-container
+      - --smp=1
+      - --overprovisioned
+      - --kafka-addr=PLAINTEXT://0.0.0.0:9092
+      - --advertise-kafka-addr=PLAINTEXT://redpanda:9092
+    ports:
+      - "9092:9092"
+    healthcheck:
+      test: ["CMD-SHELL", "rpk cluster info || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
   api:
     build: .
     depends_on:
       postgres:
+        condition: service_healthy
+      redpanda:
         condition: service_healthy
     environment:
       DATABASE_URL: postgres://blinkut:blinkut@postgres:5432/blinkut?sslmode=disable
@@ -31,6 +51,8 @@ services:
       PORT: "8080"
       PAYMENT_BASE_URL: http://api:8080
       RESERVATION_TTL: 2m
+      KAFKA_BROKERS: redpanda:9092
+      KAFKA_TOPIC: blinkut.events
       ENV: development
     ports:
       - "8080:8080"

@@ -13,11 +13,11 @@ import (
 )
 
 type Product struct {
-	StoreID        string `json:"store_id"`
-	ProductID      string `json:"product_id"`
-	Name           string `json:"name"`
-	PriceCents     int64  `json:"price_cents"`
-	AvailableCached int   `json:"available_cached"`
+	StoreID         string `json:"store_id"`
+	ProductID       string `json:"product_id"`
+	Name            string `json:"name"`
+	PriceCents      int64  `json:"price_cents"`
+	AvailableCached int    `json:"available_cached"`
 }
 
 type Service struct {

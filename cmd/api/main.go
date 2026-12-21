@@ -15,15 +15,21 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/bobby-nandigam/blinkut/internal/admin"
 	"github.com/bobby-nandigam/blinkut/internal/auth"
+	"github.com/bobby-nandigam/blinkut/internal/broker"
 	"github.com/bobby-nandigam/blinkut/internal/catalog"
 	"github.com/bobby-nandigam/blinkut/internal/checkout"
+	"github.com/bobby-nandigam/blinkut/internal/consumer"
 	"github.com/bobby-nandigam/blinkut/internal/eval"
 	"github.com/bobby-nandigam/blinkut/internal/inventory"
+	"github.com/bobby-nandigam/blinkut/internal/notification"
+	"github.com/bobby-nandigam/blinkut/internal/outbox"
 	"github.com/bobby-nandigam/blinkut/internal/payment"
 	"github.com/bobby-nandigam/blinkut/internal/platform/config"
 	"github.com/bobby-nandigam/blinkut/internal/platform/db"
 	"github.com/bobby-nandigam/blinkut/internal/platform/httpx"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 func main() {
@@ -67,6 +73,16 @@ func main() {
 
 	catSvc := catalog.NewService(pool)
 
+	// --- event plumbing (transactional outbox -> broker -> consumers) ---
+	var publisher *broker.Publisher
+	if len(cfg.KafkaBrokers) > 0 {
+		if err := broker.EnsureTopic(rootCtx, cfg.KafkaBrokers, cfg.KafkaTopic, cfg.KafkaPartitions); err != nil {
+			log.Warn("ensure topic (continuing; may already exist)", "error", err)
+		}
+		publisher = broker.NewPublisher(cfg.KafkaBrokers, cfg.KafkaTopic)
+		defer publisher.Close()
+	}
+
 	// --- routing ---
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", health)
@@ -75,6 +91,7 @@ func main() {
 	catSvc.Register(mux)
 	inventory.NewHandler(invSvc, authn).Register(mux)
 	checkout.NewHandler(coSvc, authn).Register(mux)
+	admin.NewHandler(pool, publisher, authn).Register(mux)
 	if cfg.EvalEnabled {
 		eval.NewService(pool, invSvc, catSvc, authn, cfg.UnitPriceCents).Register(mux)
 		log.Warn("eval endpoints ENABLED (POST /api/eval/setup)")
@@ -95,6 +112,15 @@ func main() {
 		log.Info("in-process expiry worker started", "interval", cfg.ExpiryInterval.String())
 	}
 
+	if cfg.RunRelay && publisher != nil {
+		go outbox.NewRelay(pool, publisher, cfg.RelayBatch, log).Run(rootCtx, cfg.RelayInterval)
+		log.Info("in-process outbox relay started", "interval", cfg.RelayInterval.String())
+	}
+	if cfg.RunConsumers && len(cfg.KafkaBrokers) > 0 {
+		startConsumers(rootCtx, cfg, pool, catSvc, log)
+		log.Info("in-process consumers started", "topic", cfg.KafkaTopic)
+	}
+
 	go func() {
 		log.Info("listening", "port", cfg.Port, "env", cfg.Env)
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
@@ -108,6 +134,17 @@ func main() {
 	shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	_ = srv.Shutdown(shutCtx)
+}
+
+// startConsumers launches the catalog projection and notification consumers,
+// each in its own consumer group reading the same topic.
+func startConsumers(ctx context.Context, cfg config.Config, pool *pgxpool.Pool, cat *catalog.Service, log *slog.Logger) {
+	notif := notification.New(pool, log)
+	notifReader := broker.NewReader(cfg.KafkaBrokers, cfg.KafkaTopic, notification.ConsumerName)
+	go consumer.NewRunner(notification.ConsumerName, notifReader, pool, notif.Handle, log).Run(ctx)
+
+	catReader := broker.NewReader(cfg.KafkaBrokers, cfg.KafkaTopic, catalog.ConsumerName)
+	go consumer.NewRunner(catalog.ConsumerName, catReader, pool, cat.Project, log).Run(ctx)
 }
 
 func health(w http.ResponseWriter, _ *http.Request) {

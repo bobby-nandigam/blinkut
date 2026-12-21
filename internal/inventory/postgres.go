@@ -5,9 +5,33 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/bobby-nandigam/blinkut/internal/events"
+	"github.com/bobby-nandigam/blinkut/internal/outbox"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
+
+// emitInventoryEvent records an inventory event in the same transaction as the
+// stock change, so state and event commit together (transactional outbox).
+func emitInventoryEvent(ctx context.Context, tx pgx.Tx, eventType string, res Reservation, st Stock) error {
+	key := st.StoreID + ":" + st.ProductID
+	_, err := outbox.Insert(ctx, tx, outbox.Event{
+		Type:             eventType,
+		AggregateID:      key,
+		AggregateVersion: st.Version,
+		PartitionKey:     key,
+		Payload: events.InventoryChanged{
+			StoreID:       st.StoreID,
+			ProductID:     st.ProductID,
+			ReservationID: res.ID,
+			Qty:           res.Qty,
+			Available:     st.Available,
+			Reserved:      st.Reserved,
+			Confirmed:     st.Confirmed,
+		},
+	})
+	return err
+}
 
 type PostgresRepo struct {
 	pool *pgxpool.Pool
@@ -28,7 +52,8 @@ func (r *PostgresRepo) Reserve(ctx context.Context, storeID, productID, userID s
 	}
 	defer tx.Rollback(ctx)
 
-	var version int64
+	var st Stock
+	st.StoreID, st.ProductID = storeID, productID
 	err = tx.QueryRow(ctx, `
 		UPDATE inventory
 		   SET available  = available - $3,
@@ -36,8 +61,8 @@ func (r *PostgresRepo) Reserve(ctx context.Context, storeID, productID, userID s
 		       version    = version + 1,
 		       updated_at = now()
 		 WHERE store_id = $1 AND product_id = $2 AND available >= $3
-		RETURNING version`,
-		storeID, productID, qty).Scan(&version)
+		RETURNING available, reserved, confirmed, version`,
+		storeID, productID, qty).Scan(&st.Available, &st.Reserved, &st.Confirmed, &st.Version)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Reservation{}, r.classifyReserveMiss(ctx, tx, storeID, productID)
 	}
@@ -56,6 +81,9 @@ func (r *PostgresRepo) Reserve(ctx context.Context, storeID, productID, userID s
 		return Reservation{}, fmt.Errorf("insert reservation: %w", err)
 	}
 
+	if err := emitInventoryEvent(ctx, tx, events.InventoryReserved, res, st); err != nil {
+		return Reservation{}, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return Reservation{}, err
 	}
@@ -111,17 +139,23 @@ func (r *PostgresRepo) Confirm(ctx context.Context, reservationID string) (Reser
 		return Reservation{}, fmt.Errorf("confirm reservation: %w", err)
 	}
 
-	if _, err := tx.Exec(ctx, `
+	st := Stock{StoreID: res.StoreID, ProductID: res.ProductID}
+	if err := tx.QueryRow(ctx, `
 		UPDATE inventory
 		   SET reserved   = reserved  - $3,
 		       confirmed  = confirmed + $3,
 		       version    = version + 1,
 		       updated_at = now()
-		 WHERE store_id = $1 AND product_id = $2`,
-		res.StoreID, res.ProductID, res.Qty); err != nil {
+		 WHERE store_id = $1 AND product_id = $2
+		RETURNING available, reserved, confirmed, version`,
+		res.StoreID, res.ProductID, res.Qty).
+		Scan(&st.Available, &st.Reserved, &st.Confirmed, &st.Version); err != nil {
 		return Reservation{}, fmt.Errorf("move stock to confirmed: %w", err)
 	}
 
+	if err := emitInventoryEvent(ctx, tx, events.InventoryConfirmed, res, st); err != nil {
+		return Reservation{}, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return Reservation{}, err
 	}
@@ -162,17 +196,23 @@ func (r *PostgresRepo) Release(ctx context.Context, reservationID string) (Reser
 		return Reservation{}, fmt.Errorf("release reservation: %w", err)
 	}
 
-	if _, err := tx.Exec(ctx, `
+	st := Stock{StoreID: res.StoreID, ProductID: res.ProductID}
+	if err := tx.QueryRow(ctx, `
 		UPDATE inventory
 		   SET available  = available + $3,
 		       reserved   = reserved  - $3,
 		       version    = version + 1,
 		       updated_at = now()
-		 WHERE store_id = $1 AND product_id = $2`,
-		res.StoreID, res.ProductID, res.Qty); err != nil {
+		 WHERE store_id = $1 AND product_id = $2
+		RETURNING available, reserved, confirmed, version`,
+		res.StoreID, res.ProductID, res.Qty).
+		Scan(&st.Available, &st.Reserved, &st.Confirmed, &st.Version); err != nil {
 		return Reservation{}, fmt.Errorf("restore stock: %w", err)
 	}
 
+	if err := emitInventoryEvent(ctx, tx, events.InventoryReleased, res, st); err != nil {
+		return Reservation{}, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return Reservation{}, err
 	}
@@ -210,7 +250,22 @@ func (r *PostgresRepo) ExpireDue(ctx context.Context, limit int) (int, error) {
 			       updated_at = now()
 			  FROM restore r
 			 WHERE i.store_id = r.store_id AND i.product_id = r.product_id
-			RETURNING 1
+			RETURNING i.store_id, i.product_id, r.q AS expired_qty,
+			          i.available, i.reserved, i.confirmed, i.version
+		),
+		emit AS (
+			-- One InventoryExpired event per affected product, committed in the
+			-- same transaction as the stock restoration (transactional outbox).
+			INSERT INTO outbox (event_id, event_type, event_version, aggregate_id,
+			                    aggregate_version, partition_key, payload)
+			SELECT gen_random_uuid(), 'InventoryExpired', 1,
+			       store_id || ':' || product_id, version,
+			       store_id || ':' || product_id,
+			       jsonb_build_object(
+			         'store_id', store_id, 'product_id', product_id,
+			         'qty', expired_qty, 'available', available,
+			         'reserved', reserved, 'confirmed', confirmed)
+			  FROM upd
 		)
 		SELECT (SELECT count(*) FROM flipped)`,
 		limit).Scan(&n)

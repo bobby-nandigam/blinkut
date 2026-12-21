@@ -57,6 +57,29 @@ un-tuned instance on a laptop; the point of the run is the invariant, which
 holds: under ~68k attempts against 2,000 units, exactly 2,000 sold, zero
 oversell, and every idempotency retry returned the original order.
 
+### Deployed benchmark — 2026-12-21 (Render free tier)
+
+Against the live deployment `https://blinkut-api.onrender.com` (free web: 0.1
+CPU, 512 MB, single instance, Oregon) from a cross-region client. Raw output:
+[results/deployed-2026-12-21.txt](results/deployed-2026-12-21.txt).
+
+Config: `STOCK=300 USERS=60 PEAK=150 HOLD=20s`.
+
+| Metric | Value |
+|---|---|
+| Achieved throughput | ~56 HTTP req/s, ~39 iters/s (k6 dropped 2,161 — free tier can't accept the arrival rate) |
+| Latency (free tier, cross-region) | reserve p95 3.7s / p99 4.9s; end-to-end p95 11.4s |
+| Successful reservations | 300 (= stock) |
+| Rejected (409 sold out) | 812 |
+| Shed (429 rate-limit/waiting-room) | 289 |
+| Idempotent replays returning same order | 300 / 300 |
+| **Oversell (managed DB)** | **0** (`available=0 reserved+confirmed=300`) |
+| TTL expiry (live) | reservations for uncompleted payments expired and returned stock (197 EXPIRED observed), sum still 300 |
+
+This run proves the **invariant on the real deployment** (oversell = 0, exact
+sellout, idempotency, live TTL expiry), not throughput — the free tier is not a
+performance target. For throughput see the local benchmark above.
+
 To exercise the waiting-room/429 path explicitly, lower the per-user limits
 (`RESERVE_RATE`, `RESERVE_BURST`) or `WAITING_ROOM_MAX` on the target and rerun;
 `biz_shed_429` will become non-zero while oversell stays 0.

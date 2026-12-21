@@ -1,0 +1,161 @@
+
+         /\      Grafana   /‾‾/  
+    /\  /  \     |\  __   /  /   
+   /  \/    \    | |/ /  /   ‾‾\ 
+  /          \   |   (  |  (‾)  |
+ / __________ \  |_|\_\  \_____/ 
+
+
+     execution: local
+        script: loadtest/flashsale.js
+        output: -
+
+     scenarios: (100.00%) 1 scenario, 250 max VUs, 1m5s max duration (incl. graceful stop):
+              * spike: Up to 150.00 iterations/s for 35s over 3 stages (maxVUs: 80-250, gracefulStop: 30s)
+
+
+running (0m01.0s), 071/080 VUs, 0 complete and 0 interrupted iterations
+spike   [   1% ] 071/080 VUs  00.5s/35s  142.67 iters/s
+
+running (0m02.0s), 143/143 VUs, 0 complete and 0 interrupted iterations
+spike   [   4% ] 143/143 VUs  01.5s/35s  127.69 iters/s
+
+running (0m03.0s), 172/175 VUs, 59 complete and 0 interrupted iterations
+spike   [   7% ] 172/175 VUs  02.5s/35s  112.72 iters/s
+
+running (0m04.0s), 188/189 VUs, 135 complete and 0 interrupted iterations
+spike   [  10% ] 188/189 VUs  03.5s/35s  097.60 iters/s
+
+running (0m05.0s), 229/230 VUs, 143 complete and 0 interrupted iterations
+spike   [  13% ] 229/229 VUs  04.5s/35s  082.61 iters/s
+time="2026-12-21T12:09:08+05:30" level=warning msg="Insufficient VUs, reached 250 active VUs and cannot initialize more" executor=ramping-arrival-rate scenario=spike
+
+running (0m06.0s), 250/250 VUs, 143 complete and 0 interrupted iterations
+spike   [  16% ] 250/250 VUs  05.5s/35s  076.83 iters/s
+
+running (0m07.0s), 250/250 VUs, 147 complete and 0 interrupted iterations
+spike   [  19% ] 250/250 VUs  06.5s/35s  080.59 iters/s
+
+running (0m08.0s), 250/250 VUs, 147 complete and 0 interrupted iterations
+spike   [  21% ] 250/250 VUs  07.5s/35s  084.32 iters/s
+
+running (0m09.0s), 250/250 VUs, 147 complete and 0 interrupted iterations
+spike   [  24% ] 250/250 VUs  08.5s/35s  088.06 iters/s
+
+running (0m10.0s), 250/250 VUs, 147 complete and 0 interrupted iterations
+spike   [  27% ] 250/250 VUs  09.5s/35s  091.86 iters/s
+
+running (0m11.0s), 250/250 VUs, 147 complete and 0 interrupted iterations
+spike   [  30% ] 250/250 VUs  10.5s/35s  095.58 iters/s
+
+running (0m12.0s), 250/250 VUs, 148 complete and 0 interrupted iterations
+spike   [  33% ] 250/250 VUs  11.5s/35s  099.35 iters/s
+
+running (0m13.0s), 250/250 VUs, 149 complete and 0 interrupted iterations
+spike   [  36% ] 250/250 VUs  12.5s/35s  103.09 iters/s
+
+running (0m14.0s), 250/250 VUs, 149 complete and 0 interrupted iterations
+spike   [  39% ] 250/250 VUs  13.5s/35s  106.84 iters/s
+
+running (0m15.0s), 250/250 VUs, 149 complete and 0 interrupted iterations
+spike   [  41% ] 250/250 VUs  14.5s/35s  110.60 iters/s
+
+running (0m16.0s), 250/250 VUs, 149 complete and 0 interrupted iterations
+spike   [  44% ] 250/250 VUs  15.5s/35s  114.34 iters/s
+
+running (0m17.0s), 250/250 VUs, 149 complete and 0 interrupted iterations
+spike   [  47% ] 250/250 VUs  16.5s/35s  118.08 iters/s
+
+running (0m18.0s), 250/250 VUs, 157 complete and 0 interrupted iterations
+spike   [  50% ] 250/250 VUs  17.5s/35s  121.83 iters/s
+
+running (0m19.0s), 250/250 VUs, 164 complete and 0 interrupted iterations
+spike   [  53% ] 250/250 VUs  18.5s/35s  125.59 iters/s
+
+running (0m20.0s), 250/250 VUs, 174 complete and 0 interrupted iterations
+spike   [  56% ] 250/250 VUs  19.5s/35s  129.35 iters/s
+
+running (0m21.0s), 250/250 VUs, 217 complete and 0 interrupted iterations
+spike   [  59% ] 250/250 VUs  20.5s/35s  133.10 iters/s
+
+running (0m22.0s), 250/250 VUs, 228 complete and 0 interrupted iterations
+spike   [  61% ] 250/250 VUs  21.5s/35s  136.85 iters/s
+
+running (0m23.0s), 250/250 VUs, 233 complete and 0 interrupted iterations
+spike   [  64% ] 250/250 VUs  22.5s/35s  140.58 iters/s
+
+running (0m24.0s), 250/250 VUs, 272 complete and 0 interrupted iterations
+spike   [  67% ] 250/250 VUs  23.5s/35s  144.34 iters/s
+
+running (0m25.0s), 250/250 VUs, 337 complete and 0 interrupted iterations
+spike   [  70% ] 250/250 VUs  24.5s/35s  148.09 iters/s
+
+running (0m26.0s), 207/250 VUs, 516 complete and 0 interrupted iterations
+spike   [  73% ] 207/250 VUs  25.5s/35s  142.62 iters/s
+
+running (0m27.0s), 181/250 VUs, 677 complete and 0 interrupted iterations
+spike   [  76% ] 181/250 VUs  26.5s/35s  127.63 iters/s
+
+running (0m28.0s), 171/250 VUs, 807 complete and 0 interrupted iterations
+spike   [  79% ] 171/250 VUs  27.5s/35s  112.65 iters/s
+
+running (0m29.0s), 163/250 VUs, 920 complete and 0 interrupted iterations
+spike   [  81% ] 163/250 VUs  28.5s/35s  097.67 iters/s
+
+running (0m30.0s), 165/250 VUs, 1008 complete and 0 interrupted iterations
+spike   [  84% ] 165/250 VUs  29.5s/35s  082.70 iters/s
+
+running (0m31.0s), 122/250 VUs, 1127 complete and 0 interrupted iterations
+spike   [  87% ] 122/250 VUs  30.5s/35s  067.53 iters/s
+
+running (0m32.0s), 080/250 VUs, 1229 complete and 0 interrupted iterations
+spike   [  90% ] 080/250 VUs  31.5s/35s  052.54 iters/s
+
+running (0m33.0s), 083/250 VUs, 1271 complete and 0 interrupted iterations
+spike   [  93% ] 083/250 VUs  32.5s/35s  037.55 iters/s
+
+running (0m34.0s), 033/250 VUs, 1351 complete and 0 interrupted iterations
+spike   [  96% ] 033/250 VUs  33.5s/35s  022.58 iters/s
+
+running (0m35.0s), 002/250 VUs, 1397 complete and 0 interrupted iterations
+spike   [  99% ] 002/250 VUs  34.5s/35s  007.68 iters/s
+
+
+  █ TOTAL RESULTS 
+
+    checks_total.......: 1       0.028145/s
+    checks_succeeded...: 100.00% 1 out of 1
+    checks_failed......: 0.00%   0 out of 1
+
+    ✓ eval setup 200
+
+    CUSTOM
+    biz_checkout_ok................: 300    8.443575/s
+    biz_idem_replay_same_order.....: 300    8.443575/s
+    biz_reserve_latency............: avg=1.46s min=224.69ms med=1.25s p(90)=3.06s  p(95)=3.73s  p(99)=4.91s  max=6.09s 
+    biz_reserved...................: 300    8.443575/s
+    biz_shed_429...................: 289    8.133977/s
+    biz_sold_out_409...............: 812    22.853944/s
+
+    HTTP
+    http_req_duration..............: avg=3.48s min=224.69ms med=1.59s p(90)=10.91s p(95)=11.36s p(99)=11.89s max=13.48s
+      { expected_response:true }...: avg=6.38s min=244.16ms med=6.09s p(90)=11.38s p(95)=11.59s p(99)=12.19s max=13.48s
+    http_req_failed................: 54.99% 1101 out of 2002
+    http_reqs......................: 2002   56.346792/s
+
+    EXECUTION
+    dropped_iterations.............: 2161   60.821887/s
+    iteration_duration.............: avg=4.98s min=224.89ms med=1.26s p(90)=20.65s p(95)=21.36s p(99)=22.51s max=24s   
+    iterations.....................: 1401   39.431496/s
+    vus............................: 2      min=2            max=250
+    vus_max........................: 250    min=80           max=250
+
+    NETWORK
+    data_received..................: 1.7 MB 48 kB/s
+    data_sent......................: 926 kB 26 kB/s
+
+
+
+
+running (0m35.5s), 000/250 VUs, 1401 complete and 0 interrupted iterations
+spike ✓ [ 100% ] 000/250 VUs  35s  005.29 iters/s

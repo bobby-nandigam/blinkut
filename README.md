@@ -5,12 +5,44 @@ A production-minded flash-sale backend built around one hard requirement:
 the single source of truth; correctness is enforced by database constraints and
 atomic conditional writes, not by application-level checks.
 
-> Status: **P0 (correctness), P1 (event reliability), P2 (spike protection +
-> load test), and P3 observability + AI-ops complete and verified.** The only
-> remaining item is applying the public **Render deployment**, which needs the
-> repo owner's account — the blueprint is ready (see [DEPLOY.md](DEPLOY.md)). This
-> README describes only what actually exists and has been tested — see
+> Status: **P0–P3 complete and verified, and deployed live.**
+>
+> **Live:** https://blinkut-api.onrender.com (Render free tier; see
+> [Deployment](#deployment) for scope and caveats). This README describes only
+> what actually exists and has been tested — see
 > [Implemented vs pending](#implemented-vs-pending).
+
+## Deployment
+
+Deployed on Render from [`render.yaml`](render.yaml): managed Postgres + Key
+Value (Redis) + the API web service, all **free tier**. Migrations self-apply on
+boot; the expiry worker runs in-process.
+
+**Live-verified (2026-12-21):** `/healthz`, `/readyz`, `/api/eval/setup`, a full
+reserve → checkout → async signed webhook → **CONFIRMED** flow, and idempotent
+replay (same key returns the same order). A load run against the deployment
+(`STORE/product flash`, stock 300) reserved **exactly 300**, shed 289 as 429,
+and the managed database showed **OVERSOLD UNITS = 0** (`available=0 reserved+confirmed=300`).
+Payments that did not complete under free-tier saturation had their reservations
+**TTL-expire live** (197 EXPIRED, stock returned, sum still 300) — zero oversell
+throughout. Raw output: [loadtest/results/deployed-2026-12-21.txt](loadtest/results/deployed-2026-12-21.txt).
+
+**Honest caveats of the free deployment:**
+- **Eventing is dormant** (no free Kafka broker): the outbox relay, catalog
+  projection, and notification worker do not run live, so catalog availability
+  is not refreshed from events and notifications do not fire. Events still commit
+  to the `outbox` table. Enable with a paid broker — see [DEPLOY.md](DEPLOY.md).
+- **Throughput is free-tier bound** (0.1 CPU, 512 MB, single instance, cross-
+  region in this test): the deployed run sustained ~56 req/s with multi-second
+  latencies and k6 dropped excess arrival — **not** representative of the design
+  target. The ~3000-rps figures in [loadtest](loadtest/README.md) are the local
+  benchmark, clearly labelled as such. The deployed run proves the **invariant**
+  (oversell = 0), not peak throughput.
+- The mock provider calls the service's own public URL for webhooks, so under
+  load its self-calls compete with inbound traffic (a real external PSP would
+  not); unprocessed ones resolve via reservation TTL expiry.
+- Render's **free Postgres expires ~2027-01-20**; to keep the deployment usable
+  through January, upgrade the database plan before then.
 
 ## Architecture summary
 
@@ -204,9 +236,12 @@ quiet window, and 401s without the service token.
   evidence" when nothing stands out; never fabricates. Off the transaction path.
 - **OpenAPI** contract (`openapi.yaml`) and **Render blueprint** (`render.yaml` + `DEPLOY.md`).
 
-**Pending:**
-- Apply the Render deployment (needs the owner's account) and record the live
-  URL + a deployed load-test benchmark. Everything is deploy-ready.
+- **Live deployment** on Render (free tier) with the full core system verified
+  against the managed database — see [Deployment](#deployment).
+
+**Pending / caveats:**
+- Live **eventing** needs a paid broker (free deploy runs it dormant).
+- Free Postgres expires ~2027-01-20 — upgrade the DB plan to keep it live through January.
 
 ## AI tool usage disclosure
 

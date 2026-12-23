@@ -28,9 +28,16 @@ type Config struct {
 	ExpiryInterval  time.Duration
 	ExpiryBatch     int
 
+	// BrokerKind selects the event backbone: "kafka", "redis", or "auto"
+	// (default). "auto" prefers Kafka when KAFKA_BROKERS is set, otherwise falls
+	// back to Redis Streams when REDIS_URL is set. This lets the same binary run
+	// the full event path on free infrastructure (Redis) in the cloud and against
+	// Redpanda locally, with no code change.
+	BrokerKind      string
 	KafkaBrokers    []string
 	KafkaTopic      string
 	KafkaPartitions int
+	RedisStream     string
 	RunRelay        bool
 	RelayInterval   time.Duration
 	RelayBatch      int
@@ -66,9 +73,11 @@ func Load() (Config, error) {
 		RunExpiryWorker: getbool("RUN_EXPIRY_WORKER", true),
 		ExpiryInterval:  getdur("EXPIRY_INTERVAL", 5*time.Second),
 		ExpiryBatch:     getint("EXPIRY_BATCH", 500),
+		BrokerKind:      strings.ToLower(getenv("BROKER", "auto")),
 		KafkaBrokers:    splitCSV(getenv("KAFKA_BROKERS", "")),
 		KafkaTopic:      getenv("KAFKA_TOPIC", "blinkut.events"),
 		KafkaPartitions: getint("KAFKA_PARTITIONS", 6),
+		RedisStream:     getenv("REDIS_STREAM", "blinkut.events"),
 		RunRelay:        getbool("RUN_RELAY", true),
 		RelayInterval:   getdur("RELAY_INTERVAL", 1*time.Second),
 		RelayBatch:      getint("RELAY_BATCH", 200),
@@ -82,9 +91,10 @@ func Load() (Config, error) {
 		MaxInflight:     getint("MAX_INFLIGHT", 500),
 		CatalogCacheTTL: getdur("CATALOG_CACHE_TTL", 2*time.Second),
 	}
-	// Event plumbing is optional: with no brokers configured the relay and
-	// consumers stay off and the core transactional path runs unchanged.
-	if len(c.KafkaBrokers) == 0 {
+	// Event plumbing is optional: with no broker available the relay and
+	// consumers stay off and the core transactional path runs unchanged. With a
+	// broker (Kafka or Redis Streams) they run and the read model syncs live.
+	if c.ActiveBroker() == "" {
 		c.RunRelay = false
 		c.RunConsumers = false
 	}
@@ -98,6 +108,30 @@ func Load() (Config, error) {
 		return c, fmt.Errorf("WEBHOOK_SECRET is required")
 	}
 	return c, nil
+}
+
+// ActiveBroker resolves BrokerKind against what is actually configured and
+// returns "kafka", "redis", or "" (no event backbone). "auto" prefers Kafka when
+// brokers are set, else Redis Streams when a Redis URL is set.
+func (c Config) ActiveBroker() string {
+	switch c.BrokerKind {
+	case "kafka":
+		if len(c.KafkaBrokers) > 0 {
+			return "kafka"
+		}
+	case "redis":
+		if c.RedisURL != "" {
+			return "redis"
+		}
+	default: // "auto" or anything unrecognised
+		if len(c.KafkaBrokers) > 0 {
+			return "kafka"
+		}
+		if c.RedisURL != "" {
+			return "redis"
+		}
+	}
+	return ""
 }
 
 func splitCSV(s string) []string {

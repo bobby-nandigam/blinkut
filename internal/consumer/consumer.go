@@ -1,7 +1,7 @@
 // Package consumer runs an idempotent, at-least-once event consumer with a
 // bounded retry budget and a dead-letter table. It is broker-agnostic: it reads
-// from a kafka-go Reader but all dedup/DLQ state lives in PostgreSQL so effects
-// are exactly-once even though delivery is at-least-once.
+// from a Source (Kafka or Redis Streams) but all dedup/DLQ state lives in
+// PostgreSQL so effects are exactly-once even though delivery is at-least-once.
 package consumer
 
 import (
@@ -12,7 +12,6 @@ import (
 
 	"github.com/bobby-nandigam/blinkut/internal/events"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/segmentio/kafka-go"
 )
 
 // Handler applies one event. Returning nil means the effect is durable. A
@@ -21,21 +20,21 @@ type Handler func(ctx context.Context, env events.Envelope) error
 
 type Runner struct {
 	name    string
-	reader  *kafka.Reader
+	source  Source
 	pool    *pgxpool.Pool
 	handle  Handler
 	retries int
 	log     *slog.Logger
 }
 
-func NewRunner(name string, reader *kafka.Reader, pool *pgxpool.Pool, handle Handler, log *slog.Logger) *Runner {
-	return &Runner{name: name, reader: reader, pool: pool, handle: handle, retries: 3, log: log}
+func NewRunner(name string, source Source, pool *pgxpool.Pool, handle Handler, log *slog.Logger) *Runner {
+	return &Runner{name: name, source: source, pool: pool, handle: handle, retries: 3, log: log}
 }
 
 func (r *Runner) Run(ctx context.Context) {
-	defer r.reader.Close()
+	defer r.source.Close()
 	for {
-		msg, err := r.reader.FetchMessage(ctx)
+		msg, err := r.source.Fetch(ctx)
 		if err != nil {
 			if ctx.Err() != nil {
 				return
@@ -44,17 +43,20 @@ func (r *Runner) Run(ctx context.Context) {
 			time.Sleep(time.Second)
 			continue
 		}
-		r.process(ctx, msg)
-		if err := r.reader.CommitMessages(ctx, msg); err != nil && ctx.Err() == nil {
-			r.log.Error("consumer commit", "consumer", r.name, "error", err)
+		r.process(ctx, msg.Value)
+		// Ack only after the effect is durable (applied, deduped, or
+		// dead-lettered). A crash before Ack leaves the message pending, and it
+		// is redelivered — recovery the idempotent handlers make safe.
+		if err := msg.Ack(ctx); err != nil && ctx.Err() == nil {
+			r.log.Error("consumer ack", "consumer", r.name, "error", err)
 		}
 	}
 }
 
-func (r *Runner) process(ctx context.Context, msg kafka.Message) {
+func (r *Runner) process(ctx context.Context, value []byte) {
 	var env events.Envelope
-	if err := json.Unmarshal(msg.Value, &env); err != nil {
-		r.deadLetter(ctx, env, msg.Value, "decode: "+err.Error())
+	if err := json.Unmarshal(value, &env); err != nil {
+		r.deadLetter(ctx, env, value, "decode: "+err.Error())
 		return
 	}
 
@@ -81,7 +83,7 @@ func (r *Runner) process(ctx context.Context, msg kafka.Message) {
 
 	// Budget exhausted: release the claim so a replay can retry, and dead-letter.
 	r.release(ctx, env.EventID)
-	r.deadLetter(ctx, env, msg.Value, lastErr.Error())
+	r.deadLetter(ctx, env, value, lastErr.Error())
 }
 
 func (r *Runner) claim(ctx context.Context, eventID string) (bool, error) {

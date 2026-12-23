@@ -67,9 +67,9 @@ func TestEndToEndEventPipeline(t *testing.T) {
 
 	// Start both consumers (distinct groups) before publishing.
 	go consumer.NewRunner("catalog-proj-test",
-		broker.NewReader(brokers, topic, "catalog-proj-test"), pool, cat.Project, slog.Default()).Run(ctx)
+		broker.NewSource(brokers, topic, "catalog-proj-test"), pool, cat.Project, slog.Default()).Run(ctx)
 	go consumer.NewRunner("notif-test",
-		broker.NewReader(brokers, topic, "notif-test"), pool, notif.Handle, slog.Default()).Run(ctx)
+		broker.NewSource(brokers, topic, "notif-test"), pool, notif.Handle, slog.Default()).Run(ctx)
 
 	// Relay publishes committed outbox events to the broker.
 	pub := broker.NewPublisher(brokers, topic)

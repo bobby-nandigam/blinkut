@@ -33,6 +33,7 @@ import (
 	"github.com/bobby-nandigam/blinkut/internal/platform/metrics"
 	"github.com/bobby-nandigam/blinkut/internal/platform/redisx"
 	"github.com/bobby-nandigam/blinkut/internal/ratelimit"
+	"github.com/bobby-nandigam/blinkut/internal/redisstream"
 	"github.com/bobby-nandigam/blinkut/internal/waitingroom"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
@@ -98,13 +99,34 @@ func main() {
 	checkoutMW := limiter.Wrapper(ratelimit.Rule{Name: "checkout", Rate: cfg.CheckoutRate, Capacity: cfg.CheckoutBurst, Key: ratelimit.PerUser})
 
 	// --- event plumbing (transactional outbox -> broker -> consumers) ---
-	var publisher *broker.Publisher
-	if len(cfg.KafkaBrokers) > 0 {
+	// The backbone is Kafka/Redpanda when configured, else Redis Streams over the
+	// Redis client above — so the full event path (M4) runs on free infra in the
+	// cloud with no separate cluster. publisher is nil only when neither exists.
+	var publisher outbox.Publisher
+	var newSource func(context.Context, string) (consumer.Source, error)
+	switch cfg.ActiveBroker() {
+	case "kafka":
 		if err := broker.EnsureTopic(rootCtx, cfg.KafkaBrokers, cfg.KafkaTopic, cfg.KafkaPartitions); err != nil {
 			log.Warn("ensure topic (continuing; may already exist)", "error", err)
 		}
-		publisher = broker.NewPublisher(cfg.KafkaBrokers, cfg.KafkaTopic)
-		defer publisher.Close()
+		kp := broker.NewPublisher(cfg.KafkaBrokers, cfg.KafkaTopic)
+		defer kp.Close()
+		publisher = kp
+		newSource = func(_ context.Context, group string) (consumer.Source, error) {
+			return broker.NewSource(cfg.KafkaBrokers, cfg.KafkaTopic, group), nil
+		}
+		log.Info("event backbone: kafka", "topic", cfg.KafkaTopic)
+	case "redis":
+		if rdb == nil {
+			log.Warn("broker=redis but Redis is unavailable; event path disabled")
+			break
+		}
+		rs := redisstream.New(rdb, cfg.RedisStream, log)
+		publisher = rs.Publisher()
+		newSource = func(ctx context.Context, group string) (consumer.Source, error) {
+			return rs.Source(ctx, group)
+		}
+		log.Info("event backbone: redis streams", "stream", cfg.RedisStream)
 	}
 
 	// --- routing ---
@@ -155,9 +177,9 @@ func main() {
 		go outbox.NewRelay(pool, publisher, cfg.RelayBatch, log).Run(rootCtx, cfg.RelayInterval)
 		log.Info("in-process outbox relay started", "interval", cfg.RelayInterval.String())
 	}
-	if cfg.RunConsumers && len(cfg.KafkaBrokers) > 0 {
-		startConsumers(rootCtx, cfg, pool, catSvc, log)
-		log.Info("in-process consumers started", "topic", cfg.KafkaTopic)
+	if cfg.RunConsumers && newSource != nil {
+		startConsumers(rootCtx, pool, catSvc, newSource, log)
+		log.Info("in-process consumers started", "broker", cfg.ActiveBroker())
 	}
 
 	go func() {
@@ -176,14 +198,21 @@ func main() {
 }
 
 // startConsumers launches the catalog projection and notification consumers,
-// each in its own consumer group reading the same topic.
-func startConsumers(ctx context.Context, cfg config.Config, pool *pgxpool.Pool, cat *catalog.Service, log *slog.Logger) {
+// each in its own consumer group over the active broker. A group that cannot be
+// created is logged and skipped rather than crashing the API.
+func startConsumers(ctx context.Context, pool *pgxpool.Pool, cat *catalog.Service,
+	newSource func(context.Context, string) (consumer.Source, error), log *slog.Logger) {
+	start := func(name string, handle consumer.Handler) {
+		src, err := newSource(ctx, name)
+		if err != nil {
+			log.Error("consumer source", "consumer", name, "error", err)
+			return
+		}
+		go consumer.NewRunner(name, src, pool, handle, log).Run(ctx)
+	}
 	notif := notification.New(pool, log)
-	notifReader := broker.NewReader(cfg.KafkaBrokers, cfg.KafkaTopic, notification.ConsumerName)
-	go consumer.NewRunner(notification.ConsumerName, notifReader, pool, notif.Handle, log).Run(ctx)
-
-	catReader := broker.NewReader(cfg.KafkaBrokers, cfg.KafkaTopic, catalog.ConsumerName)
-	go consumer.NewRunner(catalog.ConsumerName, catReader, pool, cat.Project, log).Run(ctx)
+	start(notification.ConsumerName, notif.Handle)
+	start(catalog.ConsumerName, cat.Project)
 }
 
 // sampleActiveReservations keeps the active-reservations gauge current without

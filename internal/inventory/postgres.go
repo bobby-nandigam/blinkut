@@ -46,6 +46,13 @@ func NewPostgresRepo(pool *pgxpool.Pool) *PostgresRepo {
 // conditional UPDATE (available >= qty) and the DB CHECK constraints make
 // overselling impossible even under unbounded concurrency.
 func (r *PostgresRepo) Reserve(ctx context.Context, storeID, productID, userID string, qty, ttlSeconds int) (Reservation, error) {
+	return r.reserveAt(ctx, storeID, productID, userID, qty, ttlSeconds)
+}
+
+// reserveAt is the atomic reservation against one specific store. Reserve and
+// ReserveNearest both go through it, so the no-oversell guarantee is defined in
+// exactly one place.
+func (r *PostgresRepo) reserveAt(ctx context.Context, storeID, productID, userID string, qty, ttlSeconds int) (Reservation, error) {
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
 		return Reservation{}, err

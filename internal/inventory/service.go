@@ -23,6 +23,20 @@ func (s *Service) Reserve(ctx context.Context, storeID, productID, userID string
 	return s.repo.Reserve(ctx, storeID, productID, userID, qty, s.ttlSeconds)
 }
 
+// ReserveNearest reserves at the requested store, falling back to the nearest
+// store that has stock. Returns the reservation and the store that fulfilled it.
+func (s *Service) ReserveNearest(ctx context.Context, originStore, productID, userID string, qty int) (Reservation, string, error) {
+	if qty <= 0 {
+		return Reservation{}, "", fmt.Errorf("qty must be positive")
+	}
+	return s.repo.ReserveNearest(ctx, originStore, productID, userID, qty, s.ttlSeconds, 5)
+}
+
+// UpsertStore records a store's coordinates for nearest-store fulfilment.
+func (s *Service) UpsertStore(ctx context.Context, storeID, name string, lat, lon float64) error {
+	return s.repo.UpsertStore(ctx, storeID, name, lat, lon)
+}
+
 func (s *Service) Confirm(ctx context.Context, reservationID string) (Reservation, error) {
 	return s.repo.Confirm(ctx, reservationID)
 }

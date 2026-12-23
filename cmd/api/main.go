@@ -34,6 +34,7 @@ import (
 	"github.com/bobby-nandigam/blinkut/internal/platform/redisx"
 	"github.com/bobby-nandigam/blinkut/internal/ratelimit"
 	"github.com/bobby-nandigam/blinkut/internal/redisstream"
+	"github.com/bobby-nandigam/blinkut/internal/restock"
 	"github.com/bobby-nandigam/blinkut/internal/waitingroom"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
@@ -144,6 +145,9 @@ func main() {
 	// AI-ops copilot: off the transaction path, reads telemetry only.
 	errRecorder := aiops.NewRecorder(8192)
 	aiops.NewHandler(aiops.NewDiagnoser(pool, errRecorder), authn).Register(mux)
+
+	// Restock suggestions from sales velocity (bonus): internal, read-only.
+	restock.New(pool, authn).Register(mux)
 
 	if cfg.EvalEnabled {
 		eval.NewService(pool, invSvc, catSvc, authn, cfg.UnitPriceCents).Register(mux)

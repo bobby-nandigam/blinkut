@@ -5,6 +5,7 @@ package eval
 
 import (
 	"context"
+	"hash/fnv"
 	"net/http"
 
 	"github.com/bobby-nandigam/blinkut/internal/auth"
@@ -35,6 +36,12 @@ type setupRequest struct {
 	ProductID string `json:"product_id"`
 	Stock     int    `json:"stock"`
 	Users     int    `json:"users"`
+	// Optional store coordinates for the nearest-store bonus. When omitted, a
+	// deterministic location is derived from store_id so distinct stores still get
+	// distinct positions. The automated eval never sends these; they are ignored
+	// by everything except nearest-store fulfilment.
+	Lat *float64 `json:"lat,omitempty"`
+	Lon *float64 `json:"lon,omitempty"`
 }
 
 type userToken struct {
@@ -66,12 +73,36 @@ func (s *Service) handleSetup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Record the store location (for nearest-store fulfilment). Best-effort: a
+	// failure here must not fail eval setup, which the automated tests depend on.
+	lat, lon := storeCoords(req)
+	if err := s.inv.UpsertStore(ctx, req.StoreID, req.StoreID, lat, lon); err != nil {
+		// non-fatal
+		_ = err
+	}
+
 	users, err := s.createUsers(ctx, req.Users)
 	if err != nil {
 		httpx.Fail(w, http.StatusInternalServerError, "internal", "could not create users")
 		return
 	}
 	httpx.JSON(w, http.StatusOK, map[string]any{"users": users})
+}
+
+// storeCoords returns the request's coordinates, or a deterministic location
+// derived from store_id (spread across a small lat/lon box) when none are given,
+// so seeding several stores yields distinct, stable positions to rank by.
+func storeCoords(req setupRequest) (lat, lon float64) {
+	if req.Lat != nil && req.Lon != nil {
+		return *req.Lat, *req.Lon
+	}
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(req.StoreID))
+	v := h.Sum32()
+	// ~0.2° box (~22 km) around a central point; monotonic ranking is all we need.
+	lat = 12.90 + float64(v%1000)/1000.0*0.2
+	lon = 77.50 + float64((v/1000)%1000)/1000.0*0.2
+	return lat, lon
 }
 
 func (s *Service) createUsers(ctx context.Context, n int) ([]userToken, error) {

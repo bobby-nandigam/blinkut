@@ -24,6 +24,13 @@ type Repo interface {
 	GetReservation(ctx context.Context, reservationID string) (Reservation, error)
 	GetStock(ctx context.Context, storeID, productID string) (Stock, error)
 
+	// ReserveNearest reserves at the origin store, else the nearest store with
+	// stock, returning the reservation and the fulfilling store id.
+	ReserveNearest(ctx context.Context, originStore, productID, userID string, qty, ttlSeconds, maxCandidates int) (Reservation, string, error)
+
 	// Seed sets absolute stock for a product (used by eval setup only).
 	Seed(ctx context.Context, storeID, productID string, total int) error
+
+	// UpsertStore records store coordinates for nearest-store fulfilment.
+	UpsertStore(ctx context.Context, storeID, name string, lat, lon float64) error
 }

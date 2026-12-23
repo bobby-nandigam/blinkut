@@ -183,7 +183,7 @@ sequenceDiagram
 
 Business state and the event describing it are written in **one** transaction:
 every state-changing repo method calls `outbox.Insert(tx, ...)` before commit.
-A relay then publishes committed-but-unpublished events to Redpanda and marks
+A relay then publishes committed-but-unpublished events to the broker and marks
 them published — never "update state and publish" as two operations that can
 diverge.
 
@@ -191,7 +191,7 @@ diverge.
 flowchart LR
     tx["business tx\n(state + outbox row)"] --> pg[(outbox table)]
     pg --> relay[outbox relay\nSKIP LOCKED, id order]
-    relay --> rp{{Redpanda\nblinkut.events}}
+    relay --> rp{{broker\nRedis Streams / Redpanda}}
     rp --> cat[catalog-projection\ngroup]
     rp --> notif[notification-worker\ngroup]
     cat --> rm[(catalog_products\navailable_cached)]
@@ -200,10 +200,24 @@ flowchart LR
     notif -. dedup/DLQ .-> pe
 ```
 
-- **Partitioning/ordering:** key = aggregate (`store:product` or `order:<id>`),
-  so one aggregate's events stay ordered on one partition. No global order.
+- **Broker-agnostic backbone:** the relay depends on `outbox.Publisher` and
+  consumers on `consumer.Source`, not on any broker type. Two adapters implement
+  them — **Redis Streams** (`internal/redisstream`, the default and what runs on
+  the free deployment) and **Kafka/Redpanda** (`internal/broker`). `BROKER`
+  selects at boot; no consumer code changes.
+- **Partitioning/ordering:** with Kafka the key = aggregate (`store:product` or
+  `order:<id>`) pins an aggregate's events to one partition. With Redis Streams a
+  single stream is a total order, so per-aggregate order is preserved a fortiori;
+  the version-guarded projection keeps it correct even if several consumers
+  interleave.
 - **Delivery:** at-least-once; effects are idempotent (consumer dedup via
   `processed_events`, version-guarded projection, `UNIQUE(event_id)` notifications).
+- **Crash recovery:** a Redis Streams entry read by a consumer sits in its
+  Pending Entries List until `XACK`, which the runner calls only after the effect
+  is durable. A consumer that dies mid-flow recovers its own PEL on restart, and
+  a dead peer's entries are reclaimed via `XAUTOCLAIM` after an idle grace. The
+  chaos test (`internal/pipeline/redis_pipeline_test.go`) kills a consumer with
+  messages delivered-but-unacked and asserts exactly-once convergence.
 - **Failure/replay:** publish failure leaves rows unpublished for the next tick;
   a handler that exhausts its retry budget is written to `dead_letter_events`.
   `POST /internal/replay` re-publishes history; `POST /internal/dlq/replay`
@@ -260,3 +274,19 @@ Verified by a k6 spike with oversell checked against the database — see
   interface seams allow later extraction. See [docs/decisions/0001](docs/decisions/0001-modular-monolith.md).
 - In-process expiry worker by default; can be scaled out as a separate binary
   because `ExpireDue` is safe to run concurrently.
+- Redis Streams has no per-key partitions, so ordering comes from one totally
+  ordered stream rather than N partitions. For this workload that is ample; a
+  Kafka backbone (`BROKER=kafka`) gives partitioned parallelism if ever needed.
+
+## Bonus features
+
+- **Nearest-store fulfilment** (`POST /api/cart/reserve-nearest`): a `stores`
+  table holds coordinates; when the requested store is out, candidates are ranked
+  by distance and reserved at in order. The ranking only *orders* attempts — the
+  same atomic conditional reserve guards each one, so a stale ranking can never
+  oversell. The mandated `POST /api/cart/reserve` contract is untouched.
+- **Restock suggestions** (`GET /internal/restock`): projects confirmed-order
+  velocity over a window against current stock to estimate time-to-stockout and a
+  reorder quantity for a horizon. Read-only, off the hot path.
+- **Kubernetes/Helm** (`deploy/k8s`, `deploy/helm/blinkut`): API Deployment with
+  probes and a CPU HPA, plus an optional dedicated event worker.

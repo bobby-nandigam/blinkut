@@ -5,7 +5,8 @@ A production-minded flash-sale backend built around one hard requirement:
 the single source of truth; correctness is enforced by database constraints and
 atomic conditional writes, not by application-level checks.
 
-> Status: **P0–P3 complete and verified, and deployed live.**
+> Status: **P0–P3 complete and verified, deployed live, with the event path
+> (M4) running live over Redis Streams and several bonus features.**
 >
 > **Live:** https://blinkut-api.onrender.com (Render free tier; see
 > [Deployment](#deployment) for scope and caveats). This README describes only
@@ -27,11 +28,14 @@ Payments that did not complete under free-tier saturation had their reservations
 **TTL-expire live** (197 EXPIRED, stock returned, sum still 300) — zero oversell
 throughout. Raw output: [loadtest/results/deployed-2026-12-21.txt](loadtest/results/deployed-2026-12-21.txt).
 
+**Eventing runs live on the free tier.** The event path (outbox relay, catalog
+projection, notification worker) runs over **Redis Streams** on the free Redis
+that already backs rate limiting and caching — no Kafka cluster required. So the
+catalog read model is refreshed from events within seconds live, notifications
+fire, and events can be replayed. `BROKER=kafka` switches the same code to
+Redpanda. See [DEPLOY.md](DEPLOY.md) and [ARCHITECTURE.md](ARCHITECTURE.md).
+
 **Honest caveats of the free deployment:**
-- **Eventing is dormant** (no free Kafka broker): the outbox relay, catalog
-  projection, and notification worker do not run live, so catalog availability
-  is not refreshed from events and notifications do not fire. Events still commit
-  to the `outbox` table. Enable with a paid broker — see [DEPLOY.md](DEPLOY.md).
 - **Throughput is free-tier bound** (0.1 CPU, 512 MB, single instance, cross-
   region in this test): the deployed run sustained ~56 req/s with multi-second
   latencies and k6 dropped excess arrival — **not** representative of the design
@@ -60,7 +64,7 @@ another's tables.
 | **checkout** | The purchase saga: validate → order → pay → confirm/release. Owns idempotency and the payment webhook. |
 | **payment** | Mock PSP: initiates charges, signs and delivers webhooks asynchronously. |
 | **expiry worker** | Returns stock from reservations past their TTL. Runs in-process and as a standalone binary. |
-| **outbox relay + consumers** | Publishes committed events to Redpanda; catalog-projection and notification-worker consume them idempotently. Run in-process or as `cmd/worker`. |
+| **outbox relay + consumers** | Publishes committed events to the broker (**Redis Streams** by default, Redpanda/Kafka optional); catalog-projection and notification-worker consume them idempotently. Run in-process or as `cmd/worker`. |
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the data model, state machines, and
 failure handling, and [docs/decisions](docs/decisions) for the trade-offs.
@@ -94,8 +98,11 @@ docker compose up --build       # Postgres + Redpanda + API on :8080, migrations
 curl localhost:8080/healthz
 ```
 
-The API runs the outbox relay and both event consumers in-process. Leave
-`KAFKA_BROKERS` empty to run the core transactional path with eventing disabled.
+The API runs the outbox relay and both event consumers in-process. By default
+(`BROKER=auto`) the event backbone is Redpanda when `KAFKA_BROKERS` is set (as in
+Docker Compose) and otherwise **Redis Streams** over `REDIS_URL` — so eventing
+runs with nothing more than Postgres + Redis. With neither, the core
+transactional path runs with eventing disabled.
 
 Run the API directly against a local Postgres instead:
 
@@ -126,9 +133,15 @@ go test ./internal/payment/
 docker run -d --name pg -e POSTGRES_PASSWORD=test -e POSTGRES_USER=test \
   -e POSTGRES_DB=blinkut_test -p 55432:5432 postgres:16-alpine
 export TEST_DATABASE_URL="postgres://test:test@localhost:55432/blinkut_test?sslmode=disable"
-go test ./...
+# Set REDIS_URL to also run the Redis Streams pipeline + chaos-recovery tests:
+export REDIS_URL="redis://localhost:6379/0"   # optional
+go test ./...   # integration tests serialize via a Postgres advisory lock, so
+                # `./...` is safe against one shared database (no -p 1 needed)
 go test -race ./internal/inventory/ ./internal/checkout/ -run 'NoOversell|Concurrent'
 ```
+
+CI (`.github/workflows/ci.yml`) runs build, vet, the full suite against Postgres
++ Redis service containers, and a `-race` pass on the correctness-critical paths.
 
 ## Test logins
 
@@ -169,6 +182,21 @@ curl -XPOST localhost:8080/api/checkout -H "Authorization: Bearer $TOKEN" \
 
 # 4. order status -> becomes CONFIRMED after the async payment webhook
 curl localhost:8080/api/orders/<order-id> -H "Authorization: Bearer $TOKEN"
+
+# --- bonus endpoints ---
+
+# 5. nearest-store reserve: fulfil from the nearest store with stock when the
+#    requested one is out -> {"reservation_id","store_id","fulfilled_elsewhere"}
+curl -XPOST localhost:8080/api/cart/reserve-nearest -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' -d '{"store_id":"store-1","product_id":"product-1","qty":2}'
+
+# 6. restock suggestions from sales velocity (internal; service token)
+curl "localhost:8080/internal/restock?window_min=60&horizon_min=30" \
+  -H "X-Service-Token: $SERVICE_TOKEN"
+
+# 7. AI-ops copilot: "why did checkout errors spike at 20:03?" (internal)
+curl "localhost:8080/internal/ai/diagnose?at=2026-12-21T20:03:00Z&window=5m" \
+  -H "X-Service-Token: $SERVICE_TOKEN"
 ```
 
 ## Test results (actual)
@@ -236,9 +264,14 @@ quiet window, and 401s without the service token.
 - Eval setup endpoint (gated by `EVAL_ENABLED`).
 - Catalog read model (served from its own table, off the hot path).
 - Docker Compose, embedded migrations, health/readiness.
-- **Transactional outbox** (events committed with business state) + relay to Redpanda.
+- **Transactional outbox** (events committed with business state) + relay to the
+  broker. Backbone is **Redis Streams** by default (runs on free Redis) or
+  Redpanda/Kafka via `BROKER=kafka` — same consumer code either way.
 - **Idempotent consumers** (consumer-side dedup) — catalog projection + notification worker.
 - **Event replay** from the outbox and **dead-letter** store with safe replay.
+- **Crash recovery (chaos test, G1):** a consumer killed mid-flow recovers its
+  unacked events and converges the read model exactly-once (Redis Streams PEL +
+  XAUTOCLAIM); see `internal/pipeline/redis_pipeline_test.go`.
 - Standalone `cmd/worker` (relay + consumers) and `cmd/expiry-worker`.
 - Documented event catalogue with accurate delivery guarantees (see `docs/events`).
 - **Per-user/per-IP rate limiting** (Redis token bucket, fails open).
@@ -253,13 +286,25 @@ quiet window, and 401s without the service token.
   request errors with payment/DLQ/cancellation signals; says "insufficient
   evidence" when nothing stands out; never fabricates. Off the transaction path.
 - **OpenAPI** contract (`openapi.yaml`) and **Render blueprint** (`render.yaml` + `DEPLOY.md`).
+- **Kubernetes + Helm** manifests (`deploy/k8s`, `deploy/helm/blinkut`) with
+  probes, CPU HPA and an optional dedicated worker; **CI** + **keep-warm** GitHub
+  Actions (`.github/workflows`).
 
-- **Live deployment** on Render (free tier) with the full core system verified
-  against the managed database — see [Deployment](#deployment).
+**Bonus features:**
+- **Nearest-store fulfilment** (`POST /api/cart/reserve-nearest`): when the
+  requested store is out, reserve from the nearest store with stock and report
+  which store fulfilled it — still oversell-safe (atomic reserve per candidate).
+- **Restock suggestions** (`GET /internal/restock`): projects confirmed-order
+  velocity against current stock to flag what will sell out and how much to reorder.
+- **Dead-letter queue + replay tool** (`GET/POST /internal/dlq*`).
+
+- **Live deployment** on Render (free tier), full system — including the
+  event-driven read-model sync over Redis Streams — verified against the managed
+  database. See [Deployment](#deployment).
 
 **Pending / caveats:**
-- Live **eventing** needs a Kafka broker (free deploy runs it dormant; no free
-  broker exists). Everything else runs free and persistent.
+- Peak throughput is bounded by the free tier, not the design (see Deployment).
+  Everything runs free and persistent, eventing included.
 
 ## AI usage log
 
@@ -272,7 +317,9 @@ every line (per the Round-2 rules).
 | Architecture & data model | Drafted options; chose modular monolith + Postgres-authority | Design decisions, trade-offs reviewed and owned |
 | Concurrency / no-oversell | Implemented atomic SQL + CHECK constraints | Invariants specified and verified by the author |
 | Saga, idempotency, webhook | Implemented against the spec contracts | Logic reviewed line-by-line; one ordering bug caught in review |
-| Tests & load test | Wrote unit/integration/concurrency/k6 | Author ran them; **no result is fabricated** |
+| Tests & load test | Wrote unit/integration/concurrency/k6 + chaos-recovery | Author ran them; **no result is fabricated** |
+| Event backbone (Redis Streams) | Implemented broker-agnostic consumer, Streams publisher/reader with PEL recovery | Ordering/at-least-once semantics specified and verified live by the author |
+| Bonus (nearest-store, restock, k8s/Helm) | Implemented features + manifests | Reviewed line-by-line; behaviour verified locally |
 | Docs & deploy | Drafted README/ARCHITECTURE/render.yaml | Verified against the live link |
 
 Guarantees: no test result, benchmark, or deployment claim here is invented —

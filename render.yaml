@@ -6,11 +6,12 @@
 # (sync: false). Render's free Key Value (Redis) and free web service do not
 # expire, so they stay managed here.
 #
-# Eventing (outbox relay, catalog projection, notification worker) needs a Kafka
-# broker. Render private services have no free tier, so no broker is provisioned
-# and KAFKA_BROKERS is left unset — the system degrades to the core transactional
-# path by design (events still persist to the outbox table; they are just not
-# published until a broker is configured). See DEPLOY.md.
+# Eventing (outbox relay, catalog projection, notification worker) runs LIVE on
+# the free Redis Key Value above, via Redis Streams (BROKER=redis). No Kafka
+# cluster is required, so the full event-driven path — outbox, idempotent
+# consumers, per-aggregate ordering, read-model sync within seconds, and replay —
+# works on the free tier. Set BROKER=kafka + KAFKA_BROKERS to use Redpanda
+# instead. See DEPLOY.md.
 #
 # NOTE: validated with `render blueprints validate`. Applied from the Render
 # dashboard against the connected GitHub repo.
@@ -52,3 +53,9 @@ services:
         value: production
       - key: RESERVATION_TTL
         value: 2m
+      # Event backbone over the free Redis above (Redis Streams). The relay and
+      # consumers run in-process, so the read model syncs live.
+      - key: BROKER
+        value: redis
+      - key: REDIS_STREAM
+        value: blinkut.events

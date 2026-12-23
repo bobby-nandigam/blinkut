@@ -15,14 +15,17 @@ applies its migrations on boot and runs the reservation-expiry worker in-process
    `postgresql://user:pass@ep-xxx.region.aws.neon.tech/neondb?sslmode=require`.
    Use the direct string (not the pooled one) so `pgx` prepared statements work.
 
-Eventing (outbox relay, catalog projection, notification worker) needs a Kafka
-broker. Render private services have no free tier, so the free blueprint omits
-the broker and leaves `KAFKA_BROKERS` unset. The system degrades to the core
-transactional path **by design**: events still commit to the `outbox` table in
-the same transaction as business state; they simply are not published until a
-broker is configured. Everything else runs live — no-oversell reservations,
-checkout + signed webhook + idempotency, saga/compensation, rate limiting,
-waiting room, backpressure, eval setup, metrics, and the AI-ops copilot.
+Eventing (outbox relay, catalog projection, notification worker) runs **live on
+the free tier** over **Redis Streams** (`BROKER=redis`), using the same free
+Render Key Value that backs rate limiting and caching — no Kafka cluster needed.
+So the full event path works live: the outbox relay publishes committed events,
+idempotent consumers project the catalog read model within seconds and fire
+notifications, and events can be replayed. The relay and consumers run in-process
+in the API (or as `cmd/worker`). To use Kafka/Redpanda instead, set `BROKER=kafka`
+and `KAFKA_BROKERS` (see the optional paid section below). The core transactional
+path — no-oversell reservations, checkout + signed webhook + idempotency,
+saga/compensation, rate limiting, waiting room, backpressure, eval setup, metrics,
+and the AI-ops copilot — runs regardless.
 
 ## Launch (free)
 
@@ -73,10 +76,11 @@ BASE_URL=$URL STOCK=2000 USERS=500 k6 run loadtest/flashsale.js
 PSQL="psql $NEON_DATABASE_URL" ./loadtest/verify_oversell.sh
 ```
 
-## Full stack (paid, optional) — enable eventing in production
+## Optional — switch the event backbone to Kafka/Redpanda
 
-Add a payment method to Render, then extend `render.yaml` with a Redpanda
-private service and point the API at it:
+Eventing already runs on free Redis Streams. To use Kafka/Redpanda instead (for
+partitioned parallelism at higher scale), add a payment method to Render, extend
+`render.yaml` with a Redpanda private service, and set `BROKER=kafka`:
 
 ```yaml
   - type: pserv
@@ -94,6 +98,8 @@ private service and point the API at it:
 and add to the API's env vars:
 
 ```yaml
+      - key: BROKER
+        value: kafka
       - key: KAFKA_BROKERS
         value: blinkut-redpanda:9092
 ```

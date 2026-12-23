@@ -109,6 +109,45 @@ paths:
           description: rate limited or waiting room full
           headers: { Retry-After: { schema: { type: integer } } }
 
+  /api/cart/reserve-nearest:
+    post:
+      summary: Reserve at the requested store, else the nearest store with stock (bonus)
+      description: >
+        Same body as /api/cart/reserve. Tries the requested store first and
+        otherwise the nearest store (by coordinates) that has stock, reporting
+        which store fulfilled the reservation. Still oversell-safe: each candidate
+        is reserved with the same atomic conditional update.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [store_id, product_id, qty]
+              properties:
+                store_id: { type: string, description: requested/origin store }
+                product_id: { type: string }
+                qty: { type: integer, minimum: 1, maximum: 10 }
+      responses:
+        "200":
+          description: reserved (possibly at a different store)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  reservation_id: { type: string, format: uuid }
+                  store_id: { type: string, description: store that fulfilled it }
+                  fulfilled_by: { type: string }
+                  fulfilled_elsewhere: { type: boolean }
+        "400": { description: invalid request }
+        "401": { description: unauthorized }
+        "409": { description: no store near you has enough stock }
+        "429":
+          description: rate limited or waiting room full
+          headers: { Retry-After: { schema: { type: integer } } }
+
   /api/checkout:
     post:
       summary: Create an order and initiate payment (idempotent)
@@ -187,6 +226,8 @@ paths:
                 product_id: { type: string }
                 stock: { type: integer, minimum: 0 }
                 users: { type: integer, minimum: 1 }
+                lat: { type: number, description: "optional store latitude (nearest-store bonus); derived from store_id when omitted" }
+                lon: { type: number, description: "optional store longitude" }
       responses:
         "200":
           description: created
@@ -236,3 +277,40 @@ paths:
         - { name: window, in: query, schema: { type: string, example: "10m" } }
         - { name: q, in: query, schema: { type: string } }
       responses: { "200": { description: diagnosis }, "401": { description: unauthorized } }
+
+  /internal/restock:
+    get:
+      summary: Restock suggestions from recent sales velocity (bonus)
+      description: >
+        Projects confirmed-order velocity over window_min against current stock to
+        estimate minutes-to-stockout and a suggested reorder quantity covering
+        horizon_min. Read-only.
+      security: [{ serviceToken: [] }]
+      parameters:
+        - { name: window_min, in: query, schema: { type: integer, default: 60 } }
+        - { name: horizon_min, in: query, schema: { type: integer, default: 60 } }
+      responses:
+        "200":
+          description: suggestions
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  window_min: { type: integer }
+                  horizon_min: { type: integer }
+                  as_of: { type: string, format: date-time }
+                  suggestions:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        store_id: { type: string }
+                        product_id: { type: string }
+                        available: { type: integer }
+                        sold_in_window: { type: integer }
+                        rate_per_min: { type: number }
+                        minutes_to_stockout: { type: number, nullable: true }
+                        suggested_restock: { type: integer }
+                        reason: { type: string }
+        "401": { description: unauthorized }

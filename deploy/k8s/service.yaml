@@ -1,0 +1,12 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: blinkut-api
+  labels: { app: blinkut, component: api }
+spec:
+  type: ClusterIP
+  selector: { app: blinkut, component: api }
+  ports:
+    - name: http
+      port: 80
+      targetPort: 8080

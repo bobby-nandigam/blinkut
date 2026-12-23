@@ -1,0 +1,78 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: blinkut-api
+  labels: { app: blinkut, component: api }
+spec:
+  replicas: 3
+  selector:
+    matchLabels: { app: blinkut, component: api }
+  template:
+    metadata:
+      labels: { app: blinkut, component: api }
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8080"
+        prometheus.io/path: "/metrics"
+    spec:
+      containers:
+        - name: api
+          image: ghcr.io/bobby-nandigam/blinkut:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8080
+          envFrom:
+            - configMapRef: { name: blinkut-config }
+            - secretRef: { name: blinkut-secrets }
+          # Migrations self-apply on boot; the relay, consumers and expiry worker
+          # run in-process. The read model syncs over the configured broker.
+          readinessProbe:
+            httpGet: { path: /readyz, port: 8080 }
+            initialDelaySeconds: 3
+            periodSeconds: 5
+            failureThreshold: 3
+          livenessProbe:
+            httpGet: { path: /healthz, port: 8080 }
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            requests: { cpu: "100m", memory: "128Mi" }
+            limits: { cpu: "500m", memory: "512Mi" }
+          securityContext:
+            allowPrivilegeEscalation: false
+            runAsNonRoot: true
+            runAsUser: 65532
+            capabilities: { drop: ["ALL"] }
+      terminationGracePeriodSeconds: 20
+---
+# Optional dedicated worker: the event relay + consumers, scaled independently of
+# the API. Safe to run alongside the API's in-process workers (relay uses
+# SKIP LOCKED; consumers use distinct groups + Postgres dedup).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: blinkut-worker
+  labels: { app: blinkut, component: worker }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: blinkut, component: worker }
+  template:
+    metadata:
+      labels: { app: blinkut, component: worker }
+    spec:
+      containers:
+        - name: worker
+          image: ghcr.io/bobby-nandigam/blinkut:latest
+          command: ["/worker"]
+          envFrom:
+            - configMapRef: { name: blinkut-config }
+            - secretRef: { name: blinkut-secrets }
+          resources:
+            requests: { cpu: "50m", memory: "64Mi" }
+            limits: { cpu: "250m", memory: "256Mi" }
+          securityContext:
+            allowPrivilegeEscalation: false
+            runAsNonRoot: true
+            runAsUser: 65532
+            capabilities: { drop: ["ALL"] }

@@ -1,0 +1,44 @@
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: blinkut
+          POSTGRES_PASSWORD: blinkut
+          POSTGRES_DB: blinkut_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U blinkut"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      TEST_DATABASE_URL: postgres://blinkut:blinkut@localhost:5432/blinkut_test?sslmode=disable
+      REDIS_URL: redis://localhost:6379/0
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26"
+      - name: Build
+        run: go build ./...
+      - name: Vet
+        run: go vet ./...
+      - name: Test (unit + integration, incl. Redis Streams pipeline & chaos)
+        run: go test -count=1 ./...
+      - name: Race test on the correctness-critical paths
+        run: go test -race -count=1 ./internal/inventory/ ./internal/checkout/

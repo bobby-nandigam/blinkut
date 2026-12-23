@@ -1,0 +1,26 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: blinkut-config
+  labels: { app: blinkut }
+data:
+  # Non-secret runtime configuration. Secrets (DATABASE_URL, JWT_SECRET,
+  # WEBHOOK_SECRET, SERVICE_TOKEN, REDIS_URL) live in the Secret, not here.
+  ENV: "production"
+  PORT: "8080"
+  # Event backbone: "auto" uses Kafka when KAFKA_BROKERS is set, else Redis
+  # Streams over REDIS_URL. Set BROKER=kafka and KAFKA_BROKERS for Redpanda.
+  BROKER: "auto"
+  REDIS_STREAM: "blinkut.events"
+  RESERVATION_TTL: "2m"
+  CATALOG_CACHE_TTL: "2s"
+  # Spike protection.
+  RESERVE_RATE: "5"
+  RESERVE_BURST: "10"
+  CHECKOUT_RATE: "5"
+  CHECKOUT_BURST: "10"
+  WAITING_ROOM_MAX: "100"
+  WAITING_ROOM_HOLD: "5s"
+  MAX_INFLIGHT: "500"
+  # Eval hooks MUST be false in a real production cluster.
+  EVAL_ENABLED: "false"

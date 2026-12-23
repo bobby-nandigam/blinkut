@@ -1,0 +1,6 @@
+apiVersion: v2
+name: blinkut
+description: Blinkut flash-sale backend — zero-oversell inventory for festival spikes
+type: application
+version: 0.1.0
+appVersion: "1.0.0"
